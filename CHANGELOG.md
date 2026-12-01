@@ -12,7 +12,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Dates are the da
 
 ### Bug Fixes
 
-- After you skip a region inward, Trim Margins with Re-detect off now keeps that skipped box and only reapplies padding, instead of searching the page again.
+- After you skip a region inward, Trim Margins with Re-detect off looks for ink only inside the current selection, so other edges can shrink without bringing back the skipped ink.
 - When you reopen a cropped PDF, analysis and on-page previews use the full page you see, not the smaller cropped box.
 - The control socket used by kroppyctl now stays on a short path, so it works on macOS where a long temporary path would fail.
 

@@ -1362,6 +1362,27 @@ class MainWindow(QMainWindow):
                 self._finish_trim_request()
             self.pdfScene.update()
 
+    def _trim_search_area(self, sel, full):
+        """The rect to search when Re-detect is off: the current selection.
+
+        A full-page box is left unchanged so the first trim still sees the
+        whole page. A tighter box (after a trim or a skip) is searched as
+        it is; padding is applied after the ink is found, so a padding
+        change still works and ink outside the box cannot hold an edge out.
+        """
+        box = QRectF(sel.mapRectToImage(sel.rect)).intersected(QRectF(full))
+        if box.width() < 1 or box.height() < 1:
+            return full
+        slop = 1.5
+        if (box.left() <= full.left() + slop and box.top() <= full.top() + slop
+                and box.right() >= full.right() - slop
+                and box.bottom() >= full.bottom() - slop):
+            return full
+        area = box.toRect()
+        if area.width() < 1 or area.height() < 1:
+            return full
+        return area
+
     def trimMarginsSelection(self, sel):
         sensitivity = float(self.ui.editSensitivity.text())
         allowedchanges = float(self.ui.editAllowedChanges.text())
@@ -1378,33 +1399,32 @@ class MainWindow(QMainWindow):
             copier = bool(getattr(self, "checkCopierTrim", None) and self.checkCopierTrim.isChecked())
             dust = self.spinDust.value() if getattr(self, "spinDust", None) is not None else 0
             rots = tuple(self._page_rotation(idx) for idx in pages)
-            memory = getattr(sel, "_trim_memory", None)
-            reuse = (
-                memory is not None
-                and not self._trim_is_fresh()
-                and memory.get("copier") == copier
-                and memory.get("dust") == dust
-                and memory.get("pages") == tuple(pages)
-                and memory.get("rotation") == rots
-            )
             orect = QRectF(self.viewer.getImage(self.viewer.currentPageIndex).rect())
-            if reuse:
-                content = QRectF(memory["content"])
-                mode = "remembered"
-            else:
-                nrect = None
-                for idx in pages:
-                    img = self.viewer.getImage(idx)
-                    full = img.rect()
-                    self._trim_detection_count = getattr(self, "_trim_detection_count", 0) + 1
-                    if copier:
-                        nrect = copierTrimMargins(img, full, nrect, dust=dust)
+            fresh = self._trim_is_fresh()
+            nrect = None
+            mode = "fresh"
+            for idx in pages:
+                img = self.viewer.getImage(idx)
+                full = img.rect()
+                area = full
+                if not fresh:
+                    # Re-detect off: find ink only inside the current
+                    # selection (minus padding). Skipped ink outside
+                    # the box must not hold the other edges out.
+                    area = self._trim_search_area(sel, full)
+                    if area != full:
+                        mode = "selection"
                     else:
-                        nrect = autoTrimMargins(img, full, nrect, sensitivity, allowedchanges)
-                if nrect is None:
-                    return
-                content = QRectF(nrect)
-                mode = "fresh"
+                        area = full
+                        mode = "fresh"
+                self._trim_detection_count = getattr(self, "_trim_detection_count", 0) + 1
+                if copier:
+                    nrect = copierTrimMargins(img, area, nrect, dust=dust)
+                else:
+                    nrect = autoTrimMargins(img, area, nrect, sensitivity, allowedchanges)
+            if nrect is None:
+                return
+            content = QRectF(nrect)
 
             # Live Padding field, read here and not earlier in the run.
             dtop, dright, dbottom, dleft = self.getPadding()

@@ -126,9 +126,9 @@ def test_label_and_maintain_orientation_on_a_real_trim(window, tmp_path, qapp, s
 
         window._trim_detection_count = 0
         remembered = _call(qapp, sock, "trim", {"scope": "page"})
-        assert remembered["pages"][0]["detection"] == "remembered"
+        assert remembered["pages"][0]["detection"] == "selection"
         assert remembered["pages"][0]["orientation"] == "adjusted"
-        assert window._trim_detection_count == 0
+        assert window._trim_detection_count == 1
         again = window.selections.currentSelection.mapRectToImage(
             window.selections.currentSelection.rect)
         assert abs(again.top() - grown.top()) < 2
@@ -138,9 +138,9 @@ def test_label_and_maintain_orientation_on_a_real_trim(window, tmp_path, qapp, s
         assert _call(qapp, sock, "state")["maintain_orientation"] is False
         window._trim_detection_count = 0
         plain = _call(qapp, sock, "trim", {"scope": "page"})
-        assert plain["pages"][0]["detection"] == "remembered"
+        assert plain["pages"][0]["detection"] == "selection"
         assert plain["pages"][0]["orientation"] == "unchanged"
-        assert window._trim_detection_count == 0
+        assert window._trim_detection_count == 1
         short = window.selections.currentSelection.mapRectToImage(
             window.selections.currentSelection.rect)
         assert short.height() < short.width()

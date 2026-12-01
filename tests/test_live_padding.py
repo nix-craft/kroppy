@@ -45,14 +45,14 @@ def test_padding_only_retrim_skips_detection_and_matches_fresh(window, tmp_path,
 
         window._trim_detection_count = 0
         zero = run(0)
-        assert zero["pages"][0]["detection"] == "remembered"
-        assert window._trim_detection_count == 0
+        assert zero["pages"][0]["detection"] == "selection"
+        assert window._trim_detection_count == 1
         _assert_padding_delta(window.viewer.getImage(0), _margins(window), crops_30, 30)
 
         window._trim_detection_count = 0
         again = run(30)
-        assert again["pages"][0]["detection"] == "remembered"
-        assert window._trim_detection_count == 0
+        assert again["pages"][0]["detection"] == "selection"
+        assert window._trim_detection_count == 1
         back = _margins(window)
         for edge in range(4):
             assert abs(back[edge] - crops_30[edge]) < 0.004
@@ -65,12 +65,13 @@ def test_padding_only_retrim_skips_detection_and_matches_fresh(window, tmp_path,
         for edge in range(4):
             assert abs(_margins(window)[edge] - crops_30[edge]) < 0.004
 
-        # A hand edit forgets the content box, so the next trim searches again.
+        # A hand edit forgets the content box; the next trim still
+        # searches only inside the edited selection, not the full page.
         window.selections.currentSelection.adjustBoundingRect(6, 0, 6, 0)
         assert window.selections.currentSelection._trim_memory is None
         window._trim_detection_count = 0
         edited = run(30)
-        assert edited["pages"][0]["detection"] == "fresh"
+        assert edited["pages"][0]["detection"] == "selection"
         assert window._trim_detection_count == 1
 
         assert build_args("trim", ["every", "--fresh"]) == {"scope": "every", "fresh": "--fresh"}

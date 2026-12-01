@@ -103,7 +103,7 @@ def _bottom(window, index):
 
 
 def test_skip_then_retrim_keeps_skipped_box(window, tmp_path, qapp):
-    """Re-detect off must reuse the skipped box, not search the page again."""
+    """Re-detect off must keep the skipped bottom and not search the full page."""
     path = str(tmp_path / "footer.pdf")
     _footer_sheet(path)
     window.analyzeOnOpen = False
@@ -136,8 +136,78 @@ def test_skip_then_retrim_keeps_skipped_box(window, tmp_path, qapp):
     window.slotTrimMarginsEveryPage()
     qapp.processEvents()
     again = [_bottom(window, i) for i in range(window.viewer.numPages())]
-    assert [row["detection"] for row in window._trim_log] == ["remembered"] * window.viewer.numPages()
-    assert window._trim_detection_count == after_first
+    assert [row["detection"] for row in window._trim_log] == ["selection"] * window.viewer.numPages()
+    assert window._trim_detection_count == after_first + window.viewer.numPages()
     for i, margin in enumerate(again):
-        assert abs(margin - skipped[i]) < 0.004, (i, again, skipped, first)
+        assert abs(margin - skipped[i]) < 0.02, (i, again, skipped, first)
+        assert margin > first[i] + 0.08
     window.ui.editPadding.setText("2")
+
+
+def _wide_footer_sheet(path):
+    """Main block plus a wider footer that sticks out to the right."""
+    import numpy as np
+    import pymupdf
+    width, height = 240, 320
+    arr = np.full((height, width, 3), 255, np.uint8)
+    # Main body stops well short of the right edge.
+    arr[40:200, 40:140] = 0
+    arr[40:200:2, 40:140:2] = 255
+    # Footer is wider; a full-page trim keeps a small right margin.
+    arr[250:300, 40:220] = 0
+    arr[250:300:2, 40:220:2] = 255
+    doc = pymupdf.open()
+    page = doc.new_page(width=width * 72 / 96.0, height=height * 72 / 96.0)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, width, height, np.ascontiguousarray(arr).tobytes(), False)
+    page.insert_image(page.rect, pixmap=pix)
+    doc.save(path)
+    doc.close()
+
+
+def _right(window, index=0):
+    boxes = window.viewer.cropValues(index)
+    assert boxes
+    return boxes[0][2]
+
+
+def test_skip_then_retrim_ignores_ink_outside_selection(window, tmp_path, qapp):
+    """After a bottom skip, re-trim must shrink the right edge without the footer."""
+    path = str(tmp_path / "wide-footer.pdf")
+    _wide_footer_sheet(path)
+    window.analyzeOnOpen = False
+    window.openFile(path, False)
+    qapp.processEvents()
+    window.ui.radioSelIndividual.setChecked(True)
+    window.checkCopierTrim.setChecked(False)
+    window.checkRecrop.setChecked(False)
+    window.ui.editPadding.setText("10")
+    window._trim_detection_count = 0
+    window._trim_log = []
+    window.slotTrimMarginsEveryPage()
+    qapp.processEvents()
+    first_right = _right(window)
+    first_bottom = _bottom(window, 0)
+    # The footer holds the first trim out toward the right edge.
+    assert first_right < 0.12, first_right
+    assert first_bottom < 0.12, first_bottom
+
+    sel = [s for s in window.selections.items if s.selectionVisibleOnPage(0)][0]
+    window.skipRegion(sel, ["bottom"], "page")
+    qapp.processEvents()
+    skipped_right = _right(window)
+    skipped_bottom = _bottom(window, 0)
+    assert skipped_bottom > first_bottom + 0.08, (first_bottom, skipped_bottom)
+    # Skip only moved the bottom; the right edge is still held by the old box.
+    assert abs(skipped_right - first_right) < 0.02, (first_right, skipped_right)
+
+    window.checkRecrop.setChecked(False)
+    window._trim_log = []
+    window.slotTrimMarginsEveryPage()
+    qapp.processEvents()
+    again_right = _right(window)
+    again_bottom = _bottom(window, 0)
+    assert window._trim_log and window._trim_log[0]["detection"] == "selection"
+    # The wider footer is outside the selection, so the right edge moves in.
+    assert again_right > skipped_right + 0.12, (first_right, skipped_right, again_right)
+    assert again_bottom > first_bottom + 0.08, (first_bottom, skipped_bottom, again_bottom)
+    assert abs(again_bottom - skipped_bottom) < 0.04, (skipped_bottom, again_bottom)
