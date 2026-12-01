@@ -1120,6 +1120,7 @@ class MainWindow(QMainWindow):
                 c.pageIndex = i
                 c.aspectRatioData = list(s.aspectRatioData)
                 self._setSelFrac(c, f)
+                c._trim_memory = self._copy_trim_memory(s._trim_memory, page=i)
                 undo["created"].append(c)
         self.viewer.currentPageIndex = orig
         sels.updateSelectionVisibility()
@@ -1180,7 +1181,7 @@ class MainWindow(QMainWindow):
                     self._setSelFrac(s, f0)
                     undo["created"].append(s)
                 else:
-                    undo["rects"].append((s, idx, self._selFrac(s)))
+                    undo["rects"].append((s, idx, self._selFrac(s), self._copy_trim_memory(s._trim_memory)))
                 img = self.viewer.getImage(idx)
                 # Read again for this page. A padding change before the next
                 # page, or before the next skip, has to be the one that is used.
@@ -1211,6 +1212,10 @@ class MainWindow(QMainWindow):
                     s.setBoundingRect(r.topLeft(), r.bottomRight())
                     moved += 1
                     log("SKIP", "page %d %s: %d -> %d (%d px)" % (idx+1, e, o, nv, d))
+                # setBoundingRect cleared the remembered box. Store the
+                # skipped result so a later trim with Re-detect off only
+                # reapplies padding instead of searching the full page again.
+                self._remember_skipped_content(s, idx, pad)
                 self.pdfScene.update()
                 if multi:
                     QApplication.processEvents()
@@ -1233,9 +1238,11 @@ class MainWindow(QMainWindow):
             return
         self._skipUndo = None
         orig = self.viewer.currentPageIndex
-        for s, idx, f in undo["rects"]:
+        for item in undo["rects"]:
+            s, idx, f = item[0], item[1], item[2]
             self.viewer.currentPageIndex = idx
             self._setSelFrac(s, f)
+            s._trim_memory = item[3] if len(item) > 3 else None
         for s in undo["created"]:
             if s in self.selections.items:
                 self.selections.deleteSelection(s)
@@ -1249,6 +1256,40 @@ class MainWindow(QMainWindow):
         self.selections.updateSelectionVisibility()
         self.pdfScene.update()
         log("SKIP", "undo: restored %d selection(s), removed %d" % (len(undo["rects"]), len(undo["created"])))
+
+    def _copy_trim_memory(self, memory, page=None):
+        """A snapshot of one selection's remembered content box."""
+        if not memory:
+            return None
+        out = dict(memory)
+        content = out.get("content")
+        if content is not None:
+            out["content"] = QRectF(content)
+        if page is not None:
+            out["pages"] = (int(page),)
+            out["rotation"] = (self._page_rotation(page),)
+        return out
+
+    def _remember_skipped_content(self, sel, idx, pad):
+        """Keep the skipped box as the content a later trim can reuse."""
+        if sel is None:
+            return
+        dtop, dright, dbottom, dleft = pad or [0, 0, 0, 0]
+        box = QRectF(sel.mapRectToImage(sel.rect))
+        content = QRectF(box)
+        content.adjust(dleft, dtop, -dright, -dbottom)
+        if content.width() < 1 or content.height() < 1:
+            content = QRectF(box)
+        copier = bool(getattr(self, "checkCopierTrim", None) and self.checkCopierTrim.isChecked())
+        dust = self.spinDust.value() if getattr(self, "spinDust", None) is not None else 0
+        sel._trim_memory = {
+            "content": content,
+            "pad": (dtop, dright, dbottom, dleft),
+            "copier": copier,
+            "dust": dust,
+            "pages": (int(idx),),
+            "rotation": (self._page_rotation(idx),),
+        }
 
     def _forget_trim_memory(self, *args):
         """Drop remembered content boxes. The next trim searches the full page."""
