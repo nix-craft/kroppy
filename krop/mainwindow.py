@@ -333,7 +333,8 @@ class MainWindow(QMainWindow):
         self.checkMaintainOrientation.setChecked(str(saved_orient) == "true")
         self.checkMaintainOrientation.toggled.connect(
             lambda on: QSettings().setValue("Trim/MaintainOrientation", "true" if on else "false"))
-        self.ui.gridLayout_3.addWidget(self.checkMaintainOrientation, 1, 2, 1, 1)
+        # Own row, so the Trim Margins grid is not three columns wide.
+        self.ui.gridLayout_3.addWidget(self.checkMaintainOrientation, 5, 0, 1, 2)
 
         self.pdfScene = QGraphicsScene(self.ui.documentView)
         self.pdfScene.setBackgroundBrush(self.pdfScene.palette().dark())
@@ -362,6 +363,7 @@ class MainWindow(QMainWindow):
             smooth = QPainter.SmoothPixmapTransform
         self.ui.documentView.setRenderHint(smooth, True)
         self.ui.documentView.setFocus()
+        self._setup_left_panel()
 
 
     @property
@@ -394,6 +396,7 @@ class MainWindow(QMainWindow):
         if geometry:
             self.restoreGeometry(geometry)
         splitter = settings.value("Window/Splitter", "")
+        self._splitter_restored = bool(splitter)
         if splitter:
             self.ui.splitter.restoreState(splitter)
         self.ui.actionFitInView.setChecked(settings.value("Window/FitInView", "") == "true")
@@ -807,6 +810,68 @@ class MainWindow(QMainWindow):
         if checked:
             self.ui.documentView.fitInView(self.pdfScene.sceneRect(),
                     Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _setup_left_panel(self):
+        """Default the left settings tabs to their text plus a small margin, and allow shrinking."""
+        from krop.wrapctrl import LeftPane, enable_group_shrink, enable_wrapping
+        tab = self.ui.tabWidget
+        try:
+            Preferred = QSizePolicy.Policy.Preferred
+            Expanding = QSizePolicy.Policy.Expanding
+            Ignored = QSizePolicy.Policy.Ignored
+        except AttributeError:
+            Preferred = QSizePolicy.Preferred
+            Expanding = QSizePolicy.Expanding
+            Ignored = QSizePolicy.Ignored
+        try:
+            adjust = QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        except AttributeError:
+            adjust = QComboBox.AdjustToMinimumContentsLengthWithIcon
+        for box in tab.findChildren(QCheckBox) + tab.findChildren(QRadioButton):
+            enable_wrapping(box)
+            box.setMinimumWidth(0)
+            # QCheckBox defaults to Minimum, which forbids shrinking below the
+            # unwrapped sizeHint. Preferred lets the splitter use minSizeHint.
+            box.setSizePolicy(Preferred, Preferred)
+        for edit in tab.findChildren(QLineEdit):
+            edit.setMinimumWidth(40)
+            edit.setSizePolicy(Preferred, edit.sizePolicy().verticalPolicy())
+        for combo in tab.findChildren(QComboBox):
+            combo.setMinimumWidth(60)
+            combo.setSizeAdjustPolicy(adjust)
+            combo.setMinimumContentsLength(8)
+        for label in tab.findChildren(QLabel):
+            if label.wordWrap():
+                label.setMinimumWidth(0)
+                label.setSizePolicy(Ignored, Preferred)
+        for group in tab.findChildren(QGroupBox):
+            enable_group_shrink(group)
+            group.setMinimumWidth(0)
+            group.setSizePolicy(Preferred, Preferred)
+        for i in range(tab.count()):
+            page = tab.widget(i)
+            page.setMinimumWidth(0)
+            page.setSizePolicy(Preferred, Expanding)
+        tab.setMinimumWidth(0)
+        tab.setSizePolicy(Ignored, Expanding)
+        tab.updateGeometry()
+        splitter = self.ui.splitter
+        restored = getattr(self, "_splitter_restored", False)
+        prev_sizes = list(splitter.sizes())
+        if splitter.widget(0) is tab:
+            tab.setParent(None)
+            pane = LeftPane(tab, parent=splitter)
+            splitter.insertWidget(0, pane)
+        else:
+            pane = splitter.widget(0)
+        pane.setSizePolicy(Preferred, Expanding)
+        if restored and prev_sizes and any(s > 0 for s in prev_sizes):
+            splitter.setSizes(prev_sizes)
+            return
+        # sizeHint still uses unwrapped checkbox text, plus a small margin.
+        pref = tab.sizeHint().width() + 8
+        total = sum(splitter.sizes()) or max(self.width(), 900)
+        splitter.setSizes([pref, max(200, total - pref)])
 
     def slotSplitterMoved(self, pos, idx):
         self.slotFitInView(self.ui.actionFitInView.isChecked())

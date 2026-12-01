@@ -1,0 +1,40 @@
+"""The left settings tabs should start at content width and be allowed to shrink."""
+from PyQt6.QtCore import QSettings
+
+
+def test_left_panel_defaults_to_content_width_and_can_shrink(qapp):
+    settings = QSettings()
+    previous = settings.value("Window/Splitter", "")
+    settings.remove("Window/Splitter")
+    try:
+        from krop.mainwindow import MainWindow
+        w = MainWindow()
+        w.resize(949, 736)
+        w.show()
+        qapp.processEvents()
+        tab = w.ui.tabWidget
+        splitter = w.ui.splitter
+        # Default is the labels' text plus a small margin, not half the window.
+        assert tab.width() < w.width() * 0.45
+        assert tab.width() <= tab.sizeHint().width() + 24
+        assert tab.width() >= 160
+        # The long Recrop label no longer sets a 450px-wide floor.
+        assert tab.minimumSizeHint().width() < 300
+        splitter.setSizes([200, max(400, sum(splitter.sizes()) - 200)])
+        qapp.processEvents()
+        assert tab.width() <= 230
+        # A chosen width is saved and restored.
+        settings.setValue("Window/Splitter", splitter.saveState())
+        w2 = MainWindow()
+        w2.resize(949, 736)
+        w2.show()
+        qapp.processEvents()
+        assert w2.ui.tabWidget.width() <= 230
+        w2.close()
+        w.close()
+        qapp.processEvents()
+    finally:
+        if previous:
+            settings.setValue("Window/Splitter", previous)
+        else:
+            settings.remove("Window/Splitter")
