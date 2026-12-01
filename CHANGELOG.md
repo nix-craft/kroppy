@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Feature:** Merge identical images now sits directly under Hard Crop on Save in the Basic settings tab, instead of on the toolbar. The saved setting and save-time behavior are unchanged.
+
 - **Fix:** A scanned page's Analysis label and Target stay blank until that page has a full analysis. The cheap first pass no longer shows a color (or other) guess.
 
 - **Feature:** A verbose analysis log records every job that is queued, started, finished, cancelled, or failed, plus timings, sizes, error values, and why the scheduler did or did not take a page. Turn it on with --log-level verbose, KROPPY_LOG_LEVEL=verbose, or Settings → Verbose analysis log.

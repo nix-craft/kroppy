@@ -38,3 +38,33 @@ def test_left_panel_defaults_to_content_width_and_can_shrink(qapp):
             settings.setValue("Window/Splitter", previous)
         else:
             settings.remove("Window/Splitter")
+
+
+def test_merge_identical_sits_under_hard_crop(qapp):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QCheckBox
+    settings = QSettings()
+    previous = settings.value("Save/DedupImages", "")
+    settings.setValue("Save/DedupImages", "false")
+    try:
+        from krop.mainwindow import MainWindow
+        w = MainWindow()
+        layout = w.ui.verticalLayout_4
+        hard = layout.indexOf(w.ui.checkHardCrop)
+        merge = layout.indexOf(w.checkDedup)
+        assert hard >= 0
+        assert merge == hard + 1
+        assert w.checkDedup.parent() is w.ui.tabBasic or w.checkDedup.parent() is layout.parent()
+        assert w.ui.toolBar.findChild(QCheckBox, "dedupImages") is None
+        w.checkDedup.setChecked(True)
+        assert settings.value("Save/DedupImages") == "true"
+        w.checkDedup.setChecked(False)
+        assert settings.value("Save/DedupImages") == "false"
+        w.close()
+        qapp.processEvents()
+    finally:
+        if previous:
+            settings.setValue("Save/DedupImages", previous)
+        else:
+            settings.remove("Save/DedupImages")
+

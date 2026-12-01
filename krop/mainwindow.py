@@ -295,14 +295,20 @@ class MainWindow(QMainWindow):
         self.spinDust.valueChanged.connect(self._forget_trim_memory)
         self.ui.toolBar.addWidget(self.checkCopierTrim)
         self.ui.toolBar.addWidget(self.spinDust)
-        self.checkDedup = QCheckBox(self.tr("Merge identical images"))
+        self.checkDedup = QCheckBox(self.tr("Merge identical images"), self.ui.tabBasic)
         self.checkDedup.setObjectName("dedupImages")
         self.checkDedup.setToolTip(self.tr(
             "On save, merge byte-identical images into one object. Off by default."))
         self.checkDedup.setChecked(QSettings().value("Save/DedupImages", "false") == "true")
         self.checkDedup.toggled.connect(
             lambda v: QSettings().setValue("Save/DedupImages", "true" if v else "false"))
-        self.ui.toolBar.addWidget(self.checkDedup)
+        basic = getattr(self.ui, "verticalLayout_4", None)
+        hard = getattr(self.ui, "checkHardCrop", None)
+        index = basic.indexOf(hard) if basic is not None and hard is not None else -1
+        if basic is not None and index >= 0:
+            basic.insertWidget(index + 1, self.checkDedup)
+        elif basic is not None:
+            basic.addWidget(self.checkDedup)
         # [skip-region patch] minimum white gap that counts as a break between regions
         self.spinMinGap = QSpinBox(self)
         self.spinMinGap.setRange(1, 500)
