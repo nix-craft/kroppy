@@ -113,14 +113,102 @@ class WrappingRadioButton(_WrappingButton, QRadioButton):
         self.style().drawPrimitive(_PE_RADIO, opt, painter, self)
 
 
+def _checkbox_height_for_width(widget, width):
+    """Height a checkbox or radio needs to draw its label at this width."""
+    opt = QStyleOptionButton()
+    widget.initStyleOption(opt)
+    iw, ih, space = _indicator_size(widget, opt)
+    text_w = max(20, int(width) - iw - space)
+    flags = int(_WORD_WRAP | _ALIGN_LEFT | _ALIGN_VCENTER)
+    bounds = widget.fontMetrics().boundingRect(
+        QRect(0, 0, text_w, 4000), flags, widget.text() or "")
+    return max(ih, bounds.height()) + 4
+
+
+def _paint_wrapping_button(widget):
+    """Draw the indicator and a word-wrapped label into the widget."""
+    opt = QStyleOptionButton()
+    widget.initStyleOption(opt)
+    painter = QPainter(widget)
+    style = widget.style()
+    iw, ih, space = _indicator_size(widget, opt)
+    iy = max(0, (widget.height() - ih) // 2)
+    ind_rect = QRect(0, iy, iw, ih)
+    opt.rect = ind_rect
+    opt.text = ""
+    if isinstance(widget, QRadioButton):
+        element = _PE_RADIO
+    else:
+        element = _PE_CHECK
+    style.drawPrimitive(element, opt, painter, widget)
+    text_rect = QRect(iw + space, 0, max(0, widget.width() - iw - space), widget.height())
+    style.drawItemText(
+        painter, text_rect, int(_WORD_WRAP | _ALIGN_LEFT | _ALIGN_VCENTER),
+        widget.palette(), widget.isEnabled(), widget.text() or "", _WINDOW_TEXT)
+
+
+def _apply_wrap_height(widget):
+    """Give the widget enough height to wrap, or a single line when it fits."""
+    if widget.width() <= 1:
+        return
+    height = _checkbox_height_for_width(widget, widget.width())
+    if widget.minimumHeight() != height:
+        widget.setMinimumHeight(height)
+        widget.updateGeometry()
+
+
+class _WrapEventFilter(QObject):
+    """Paint and height-for-width for checkboxes created as plain Qt widgets.
+
+    Assigning __class__ on an existing QCheckBox does not change the C++
+    vtable, so Qt never calls a Python paintEvent or heightForWidth. An
+    event filter does run, and can both draw wrapped text and raise the
+    widget's minimum height so the layout gives it a second line.
+    """
+
+    def eventFilter(self, obj, event):
+        try:
+            typ = event.type()
+        except Exception:
+            return False
+        try:
+            paint = QEvent.Type.Paint
+            resize = QEvent.Type.Resize
+            show = QEvent.Type.Show
+        except AttributeError:
+            paint = QEvent.Paint
+            resize = QEvent.Resize
+            show = QEvent.Show
+        if typ == paint and isinstance(obj, (QCheckBox, QRadioButton)):
+            _paint_wrapping_button(obj)
+            return True
+        if typ in (resize, show) and isinstance(obj, (QCheckBox, QRadioButton)):
+            _apply_wrap_height(obj)
+        return False
+
+
 def enable_wrapping(widget):
     """Make an existing checkbox or radio wrap, without replacing it."""
+    if not isinstance(widget, (QCheckBox, QRadioButton)):
+        return widget
     if isinstance(widget, QRadioButton):
         widget.__class__ = WrappingRadioButton
-    elif isinstance(widget, QCheckBox):
-        widget.__class__ = WrappingCheckBox
     else:
-        return widget
+        widget.__class__ = WrappingCheckBox
+    if getattr(widget, "_krop_wrap_filter", None) is None:
+        filt = _WrapEventFilter(widget)
+        widget._krop_wrap_filter = filt
+        widget.installEventFilter(filt)
+    # An explicit minimum overrides QCheckBox.minimumSizeHint, which Qt
+    # would still use (the C++ vtable is unchanged by the class swap).
+    widget.setMinimumWidth(_MIN_WIDTH)
+    try:
+        ignored = QSizePolicy.Policy.Ignored
+        preferred = QSizePolicy.Policy.Preferred
+    except AttributeError:
+        ignored = QSizePolicy.Ignored
+        preferred = QSizePolicy.Preferred
+    widget.setSizePolicy(ignored, preferred)
     widget.updateGeometry()
     return widget
 
@@ -136,6 +224,14 @@ class ShrinkableGroupBox(QGroupBox):
 def enable_group_shrink(widget):
     if isinstance(widget, QGroupBox):
         widget.__class__ = ShrinkableGroupBox
+        widget.setMinimumWidth(_MIN_WIDTH)
+        try:
+            ignored = QSizePolicy.Policy.Ignored
+            preferred = QSizePolicy.Policy.Preferred
+        except AttributeError:
+            ignored = QSizePolicy.Ignored
+            preferred = QSizePolicy.Preferred
+        widget.setSizePolicy(ignored, preferred)
         widget.updateGeometry()
     return widget
 
@@ -167,6 +263,34 @@ class LeftPane(QWidget):
         return True
 
 
+class _PageScrollArea(QScrollArea):
+    """Vertical scroller that keeps the page as wide as the viewport.
+
+    Without this, a page whose C++ minimumSizeHint is still the unwrapped
+    label width stays wider than the pane, and labels clip instead of wrap.
+    """
+
+    def resizeEvent(self, event):
+        QScrollArea.resizeEvent(self, event)
+        self.sync_page_width()
+
+    def showEvent(self, event):
+        QScrollArea.showEvent(self, event)
+        self.sync_page_width()
+
+    def sync_page_width(self):
+        page = self.widget()
+        if page is None:
+            return
+        width = self.viewport().width()
+        if width <= 0:
+            return
+        if page.minimumWidth() != width or page.maximumWidth() != width:
+            page.setMinimumWidth(width)
+            page.setMaximumWidth(width)
+            page.updateGeometry()
+
+
 def wrap_tab_pages_for_scroll(tab):
     """Let each settings page scroll so the window can shrink to the screen."""
     current = tab.currentIndex()
@@ -187,20 +311,18 @@ def wrap_tab_pages_for_scroll(tab):
         title = tab.tabText(i)
         icon = tab.tabIcon(i)
         tip = tab.tabToolTip(i)
-        scroll = QScrollArea()
+        scroll = _PageScrollArea()
         scroll.setObjectName((page.objectName() or "tabPage") + "Scroll")
         scroll.setFrameShape(no_frame)
         scroll.setHorizontalScrollBarPolicy(off)
         scroll.setVerticalScrollBarPolicy(as_needed)
         scroll.setWidgetResizable(True)
-        hint_h = page.sizeHint().height()
-        if hint_h > 0:
-            page.setMinimumHeight(hint_h)
         tab.removeTab(i)
         scroll.setWidget(page)
         tab.insertTab(i, scroll, icon, title)
         if tip:
             tab.setTabToolTip(i, tip)
+        scroll.sync_page_width()
     if 0 <= current < tab.count():
         tab.setCurrentIndex(current)
 
@@ -313,24 +435,47 @@ def _control_is_wrapped(widget):
     return bounds.height() > widget.fontMetrics().height() + 2
 
 
-def preferred_left_panel_width(tab):
-    """Startup width that fits every control label unwrapped.
+def _settings_page(tab, index):
+    """The inner page for a settings tab, unwrapping a scroll area."""
+    page = tab.widget(index)
+    if isinstance(page, QScrollArea):
+        inner = page.widget()
+        if inner is not None:
+            return inner
+    return page
 
-    Counts the checkbox indicator, group-box frames, page and tab margins,
-    and the vertical scrollbar, so the first layout does not wrap or grow
-    a horizontal scrollbar. Help paragraphs that are meant to wrap are
+
+def basic_settings_page(tab):
+    """The Basic settings page, or the first page if it is not named."""
+    for index in range(tab.count()):
+        if tab.tabText(index).strip().lower() == "basic":
+            return _settings_page(tab, index)
+    if tab.count():
+        return _settings_page(tab, 0)
+    return None
+
+
+def preferred_left_panel_width(tab, page=None):
+    """Startup width that fits the Basic tab's labels unwrapped.
+
+    Advanced and Help labels may wrap if the panel is this narrow. Counts
+    the checkbox indicator, group-box frames, page and tab margins, and
+    the vertical scrollbar. Help paragraphs that are meant to wrap are
     not used as a width floor. The splitter can still be dragged narrower
-    afterwards.
+    afterwards, and labels then wrap instead of clipping.
     """
+    if page is None:
+        page = basic_settings_page(tab)
+    root = page if page is not None else tab
     widths = []
-    for widget in tab.findChildren(QCheckBox) + tab.findChildren(QRadioButton):
+    for widget in root.findChildren(QCheckBox) + root.findChildren(QRadioButton):
         widths.append(_checkbox_row_width(widget) + _layout_chrome(widget, tab))
-    for group in tab.findChildren(QGroupBox):
+    for group in root.findChildren(QGroupBox):
         title = (group.title() or "").strip()
         if title:
             title_w = group.fontMetrics().horizontalAdvance(title) + 16
             widths.append(title_w + _layout_chrome(group, tab))
-    for label in tab.findChildren(QLabel):
+    for label in root.findChildren(QLabel):
         if label.wordWrap() or not (label.text() or "").strip():
             continue
         widths.append(label.sizeHint().width() + _layout_chrome(label, tab))
@@ -495,7 +640,10 @@ def left_panel_layout_report(window):
             clipped = False
             if visible and kind in ("checkbox", "radio"):
                 wrapped = _control_is_wrapped(widget)
-                clipped = actual + 2 < need
+                # Narrower than the unwrapped text is not clipped if the
+                # label wrapped onto more lines and the height is enough.
+                need_h = _checkbox_height_for_width(widget, actual) if actual > 0 else 0
+                clipped = actual + 2 < need and int(widget.height()) + 2 < need_h
             elif visible and kind == "label":
                 if widget.wordWrap():
                     wrapped = True

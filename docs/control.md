@@ -29,7 +29,7 @@ Commands run on the GUI thread. `wait_idle` does not freeze the window: the clie
 | --- | --- | --- |
 | `ping` | | `{"pong": true}` |
 | `state` | | file, page count, current page, zoom, window size, selection, scheduler queues, worker, error limit, toggles, and `padding` (the live Padding field) |
-| `layout` | | window and frame geometry, the screen's available geometry, whether the window fits, splitter sizes, the left panel's needed versus actual width, and each label, checkbox, or radio (text, sizeHint width versus actual width, wrapped or clipped, overlapping siblings) |
+| `layout` | optional `tab` (name or index), optional `left` (panel width in pixels) | window and frame geometry, the screen's available geometry, whether the window fits, splitter sizes, the left panel's needed versus actual width, and each label, checkbox, or radio (text, sizeHint width versus actual width, wrapped or clipped, overlapping siblings). Pass `tab` or `left` to switch the settings tab or move the splitter before the report is taken |
 | `open` | `path` | pages opened |
 | `goto` | `page` | 1-based page |
 | `zoom` | `factor` or `"fit"` | zoom factor |

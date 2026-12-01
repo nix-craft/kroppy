@@ -4,7 +4,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
-- **Fix:** The left settings panel opens wide enough to show every label without wrapping or horizontal scrolling. The startup width includes the checkbox indicator, group-box frames, margins, and the vertical scrollbar, so a label such as Include pages without selections stays on one line. A saved splitter width below that floor is ignored; it can still be dragged narrower.
+- **Fix:** The left settings panel opens at the width of the Basic tab's labels, including the checkbox indicator, group-box frames, margins, and the vertical scrollbar. A saved splitter width below that floor is ignored. The panel can still be dragged narrower; checkbox and radio labels then wrap onto another line instead of clipping. Advanced labels, such as Re-detect margins, may wrap at the Basic startup width.
 
 - **Fix:** Merge identical images no longer overlaps the Extra operations group title.
 

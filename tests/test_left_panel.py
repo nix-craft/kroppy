@@ -135,3 +135,59 @@ def test_window_fits_available_screen(qapp, monkeypatch):
             settings.setValue("Window/Geometry", previous)
         else:
             settings.remove("Window/Geometry")
+
+
+def test_basic_labels_wrap_instead_of_clipping_when_narrowed(qapp):
+    settings = QSettings()
+    previous = settings.value("Window/Splitter", "")
+    settings.remove("Window/Splitter")
+    try:
+        from krop.mainwindow import MainWindow
+        from krop.wrapctrl import (
+            left_panel_layout_report, preferred_left_panel_width, _settings_page,
+        )
+        w = MainWindow()
+        w.resize(949, 736)
+        w.show()
+        qapp.processEvents()
+        tab = w.ui.tabWidget
+        splitter = w.ui.splitter
+        pref = preferred_left_panel_width(tab)
+        report = left_panel_layout_report(w)
+        include = [c for c in report["controls"] if c["text"] == "Include pages without selections"][0]
+        assert include["visible"]
+        assert not include["wrapped"]
+        assert not include["clipped"]
+        advanced = None
+        for index in range(tab.count()):
+            if tab.tabText(index).strip().lower() == "advanced":
+                advanced = _settings_page(tab, index)
+        assert advanced is not None
+        advanced_pref = preferred_left_panel_width(tab, page=advanced)
+        assert pref < advanced_pref
+        assert splitter.widget(0).width() <= pref + 24
+        splitter.setSizes([160, max(400, sum(splitter.sizes()) - 160)])
+        for _ in range(6):
+            qapp.processEvents()
+        report = left_panel_layout_report(w)
+        include = [c for c in report["controls"] if c["text"] == "Include pages without selections"][0]
+        assert include["visible"]
+        assert include["wrapped"]
+        assert not include["clipped"]
+        box = w.ui.checkIncludePagesWithoutSelections
+        assert box.height() > box.fontMetrics().height() + 8
+        tab.setCurrentIndex(1)
+        for _ in range(6):
+            qapp.processEvents()
+        report = left_panel_layout_report(w)
+        recrop = [c for c in report["controls"] if "Re-detect margins" in (c["text"] or "")][0]
+        assert recrop["visible"]
+        assert recrop["wrapped"]
+        assert not recrop["clipped"]
+        w.close()
+        qapp.processEvents()
+    finally:
+        if previous:
+            settings.setValue("Window/Splitter", previous)
+        else:
+            settings.remove("Window/Splitter")

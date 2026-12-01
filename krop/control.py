@@ -321,7 +321,31 @@ class ControlServer(object):
 
     def _cmd_layout(self, args, sock, req_id):
         from krop.wrapctrl import left_panel_layout_report
-        return left_panel_layout_report(self.window)
+        from krop.qt import QApplication
+        window = self.window
+        tab = window.ui.tabWidget
+        if args.get("tab") not in (None, ""):
+            which = args.get("tab")
+            if isinstance(which, int) or str(which).isdigit():
+                index = int(which)
+                if 0 <= index < tab.count():
+                    tab.setCurrentIndex(index)
+            else:
+                name = str(which).strip().lower()
+                for index in range(tab.count()):
+                    if tab.tabText(index).strip().lower() == name:
+                        tab.setCurrentIndex(index)
+                        break
+        left = args.get("left", args.get("width"))
+        if left not in (None, ""):
+            left = int(left)
+            splitter = window.ui.splitter
+            total = sum(splitter.sizes()) or max(window.width(), 900)
+            splitter.setSizes([max(80, left), max(200, total - max(80, left))])
+        app = QApplication.instance()
+        if app is not None:
+            app.processEvents()
+        return left_panel_layout_report(window)
 
     def _cmd_open(self, args, sock, req_id):
         path = args.get("path")

@@ -866,10 +866,6 @@ class MainWindow(QMainWindow):
             adjust = QComboBox.AdjustToMinimumContentsLengthWithIcon
         for box in tab.findChildren(QCheckBox) + tab.findChildren(QRadioButton):
             enable_wrapping(box)
-            box.setMinimumWidth(0)
-            # QCheckBox defaults to Minimum, which forbids shrinking below the
-            # unwrapped sizeHint. Preferred lets the splitter use minSizeHint.
-            box.setSizePolicy(Preferred, Preferred)
         for edit in tab.findChildren(QLineEdit):
             edit.setMinimumWidth(40)
             edit.setSizePolicy(Preferred, edit.sizePolicy().verticalPolicy())
@@ -883,8 +879,6 @@ class MainWindow(QMainWindow):
                 label.setSizePolicy(Ignored, Preferred)
         for group in tab.findChildren(QGroupBox):
             enable_group_shrink(group)
-            group.setMinimumWidth(0)
-            group.setSizePolicy(Preferred, Preferred)
         for i in range(tab.count()):
             page = tab.widget(i)
             page.setMinimumWidth(0)
