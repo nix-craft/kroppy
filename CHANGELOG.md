@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** The left settings panel opens wide enough to show every label without wrapping or horizontal scrolling, including the vertical scrollbar and margins. A saved splitter width below that floor is ignored; it can still be dragged narrower.
+
 - **Fix:** After deferred candidate measurements finish, the recommended target is updated from the placeholder keep to the smallest safe option. wait_idle and the Analysis Status no longer stay stuck when the chosen target already moved on.
 
 - **Fix:** When XDG_CONFIG_HOME is set, settings are stored as an ini file there on every platform, including macOS. Qt's native macOS backend would otherwise ignore that variable and keep using the user's real preferences.

@@ -411,9 +411,10 @@ class MainWindow(QMainWindow):
         if geometry:
             self.restoreGeometry(geometry)
         splitter = settings.value("Window/Splitter", "")
+        self._splitter_state = splitter
         self._splitter_restored = bool(splitter)
-        if splitter:
-            self.ui.splitter.restoreState(splitter)
+        # Restore after the left pane is wrapped in _setup_left_panel, so the
+        # saved handle position matches the same splitter children.
         self.ui.actionFitInView.setChecked(settings.value("Window/FitInView", "") == "true")
         if settings.value("Window/Analysis", "") == "true":
             self.actionAnalysis.setChecked(True)
@@ -842,7 +843,10 @@ class MainWindow(QMainWindow):
 
     def _setup_left_panel(self):
         """Default the left settings tabs to their text plus a small margin, and allow shrinking."""
-        from krop.wrapctrl import LeftPane, enable_group_shrink, enable_wrapping
+        from krop.wrapctrl import (
+            LeftPane, enable_group_shrink, enable_wrapping,
+            preferred_left_panel_width,
+        )
         tab = self.ui.tabWidget
         try:
             Preferred = QSizePolicy.Policy.Preferred
@@ -885,8 +889,6 @@ class MainWindow(QMainWindow):
         tab.setSizePolicy(Ignored, Expanding)
         tab.updateGeometry()
         splitter = self.ui.splitter
-        restored = getattr(self, "_splitter_restored", False)
-        prev_sizes = list(splitter.sizes())
         if splitter.widget(0) is tab:
             tab.setParent(None)
             pane = LeftPane(tab, parent=splitter)
@@ -894,13 +896,38 @@ class MainWindow(QMainWindow):
         else:
             pane = splitter.widget(0)
         pane.setSizePolicy(Preferred, Expanding)
-        if restored and prev_sizes and any(s > 0 for s in prev_sizes):
-            splitter.setSizes(prev_sizes)
-            return
-        # sizeHint still uses unwrapped checkbox text, plus a small margin.
-        pref = tab.sizeHint().width() + 8
+        # A first-pass width until showEvent, when saved state can be applied
+        # on a realized window size.
+        pref = preferred_left_panel_width(tab)
+        self._left_panel_startup_width = pref
         total = sum(splitter.sizes()) or max(self.width(), 900)
         splitter.setSizes([pref, max(200, total - pref)])
+        QTimer.singleShot(0, self._apply_left_panel_startup_width)
+
+    def _apply_left_panel_startup_width(self):
+        """Apply the content floor, and any wider saved width, after show."""
+        if getattr(self, "_left_panel_applied", False):
+            return
+        from krop.wrapctrl import preferred_left_panel_width
+        splitter = self.ui.splitter
+        tab = self.ui.tabWidget
+        pref = preferred_left_panel_width(tab)
+        saved = getattr(self, "_splitter_state", None)
+        if saved:
+            splitter.restoreState(saved)
+        sizes = list(splitter.sizes())
+        total = sum(sizes) or max(self.width(), 900)
+        left = pref
+        # Ignore a saved width that is still unset or would wrap the labels.
+        if saved and sizes and int(sizes[0]) >= pref:
+            left = int(sizes[0])
+        self._left_panel_startup_width = left
+        splitter.setSizes([left, max(200, total - left)])
+        self._left_panel_applied = True
+
+    def showEvent(self, event):
+        QMainWindow.showEvent(self, event)
+        self._apply_left_panel_startup_width()
 
     def slotSplitterMoved(self, pos, idx):
         self.slotFitInView(self.ui.actionFitInView.isChecked())

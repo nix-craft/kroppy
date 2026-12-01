@@ -164,3 +164,61 @@ class LeftPane(QWidget):
 
     def hasHeightForWidth(self):
         return True
+
+
+def _layout_chrome(widget, ancestor):
+    """Horizontal layout margins between widget and ancestor (exclusive)."""
+    extra = 0
+    current = widget
+    while current is not None and current is not ancestor:
+        parent = current.parentWidget()
+        if parent is None:
+            break
+        layout = parent.layout()
+        if layout is not None:
+            try:
+                in_layout = layout.indexOf(current) != -1
+            except Exception:
+                in_layout = True
+            if in_layout:
+                margins = layout.contentsMargins()
+                extra += margins.left() + margins.right()
+        current = parent
+    return extra
+
+
+def _scrollbar_extent(widget):
+    style = widget.style()
+    try:
+        metric = QStyle.PixelMetric.PM_ScrollBarExtent
+    except AttributeError:
+        metric = QStyle.PM_ScrollBarExtent
+    try:
+        value = style.pixelMetric(metric, None, widget)
+    except Exception:
+        value = 0
+    return max(0, int(value or 0))
+
+
+def preferred_left_panel_width(tab):
+    """Startup width that fits every control label unwrapped.
+
+    Includes group and page margins and the vertical scrollbar, so the
+    first layout does not wrap or grow a horizontal scrollbar. Help
+    paragraphs that are meant to wrap are not used as a width floor.
+    The splitter can still be dragged narrower afterwards.
+    """
+    widths = [tab.sizeHint().width()]
+    for index in range(tab.count()):
+        page = tab.widget(index)
+        if page is not None:
+            widths.append(page.sizeHint().width() + _layout_chrome(page, tab))
+    for widget in tab.findChildren(QCheckBox) + tab.findChildren(QRadioButton):
+        widths.append(widget.sizeHint().width() + _layout_chrome(widget, tab))
+    for group in tab.findChildren(QGroupBox):
+        widths.append(group.sizeHint().width() + _layout_chrome(group, tab))
+    for label in tab.findChildren(QLabel):
+        if label.wordWrap() or not (label.text() or "").strip():
+            continue
+        widths.append(label.sizeHint().width() + _layout_chrome(label, tab))
+    return max(widths) + _scrollbar_extent(tab)
