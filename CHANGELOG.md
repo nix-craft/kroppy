@@ -1,0 +1,85 @@
+# Changelog
+
+This list covers kroppy's additions since the fork of krop 0.7. Dates are the days those changes landed, newest first.
+
+## 2026-12-01
+
+### Features
+
+- **View Changelog** is available from the Help menu, showing kroppy's features and fixes by date.
+
+### Bug Fixes
+
+- After you skip a region inward, Trim Margins with Re-detect off now keeps that skipped box and only reapplies padding, instead of searching the page again.
+- When you reopen a cropped PDF, analysis and on-page previews use the full page you see, not the smaller cropped box.
+- The control socket used by kroppyctl now stays on a short path, so it works on macOS where a long temporary path would fail.
+
+## 2026-11-27
+
+### Features
+
+- On macOS, Open uses the native file dialog. Use `--qt-file-dialog` if you need the Qt dialog instead.
+
+## 2026-11-12
+
+### Features
+
+- Changing Padding and trimming again reuses the last content box when Re-detect margins is off, instead of searching the page from scratch.
+- **Re-detect margins** searches the page again and then turns itself off. A trim can keep the page's original orientation.
+
+### Bug Fixes
+
+- The Padding field is read at the moment a trim or skip runs, so a change in the field is used immediately.
+- Image-target previews stay honest: gray and indexed color look like the saved result, and a chosen target is encoded once and shown on the same area of the page.
+
+## 2026-11-11
+
+### Features
+
+- The application is now called **kroppy**.
+- An Analysis panel recommends a smaller safe color mode and bit depth for each image. You can pick a storage target (keep, gray, palette, JBIG2, and similar) and preview it on the page. Chosen targets are written into the PDF when you save.
+- **Hard Crop on Save** physically cuts embedded images to the visible box.
+- A local control socket and the **kroppyctl** command can drive a running window.
+- jbig2, jbig2dec, and jpegtran are bundled with the app.
+- A run log can be written beside the PDF. A clean log is deleted when the session ends.
+
+### Bug Fixes
+
+- The CropBox is kept inside the MediaBox.
+- Neutral transparency, ICC profiles, and spot ink are not counted as color when recommending a target.
+
+## 2026-11-05
+
+### Bug Fixes
+
+- Cropped PDFs keep their document outline and page labels.
+
+## 2026-11-04
+
+### Features
+
+- Right-click **Skip next region inward** on one edge or all four, for this page, from this page to the end, or all pages, with undo.
+- A **Min gap** setting treats short white runs as part of the region. Each moved edge backs off by the current Padding value.
+
+### Bug Fixes
+
+- Images shared by several pages stay shared after a crop, instead of being duplicated.
+
+## 2026-11-03
+
+### Features
+
+- **Trim Margins on all pages** is available in individual-page mode, so each page gets its own crop.
+- **Copier-aware trim** skips the scanner's black edge and the white gap after it, with a Dust filter.
+- A live activity log can be written with `--log` (or the Settings menu).
+- Opening an already-cropped PDF shows the full page with your crops as editable selections (this is on by default; `--no-recover-crops` turns it off). The original page size is kept so this works later.
+- Open and Save dialogs accept `.PDF` as well as `.pdf`, and include an All Files filter.
+
+### Bug Fixes
+
+- The MediaBox is cropped too, so tools that ignore CropBox still see the trimmed page.
+- The page context menu works with PyQt6.
+- Reopening a file in the same window no longer duplicates selections.
+- `--go` now crops and exits instead of hanging.
+- Saving on Windows no longer fails with a permission error from an already-open file.
+- Copier trim lines up more closely with earlier crop results on the right and bottom edges.

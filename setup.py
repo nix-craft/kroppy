@@ -60,7 +60,8 @@ setup(
             ('share/applications', ['com.arminstraub.krop.desktop']),
             ('share/man/man1', ['kroppy.1', 'krop.1']),
             ('share/metainfo', ['com.arminstraub.krop.metainfo.xml']),
-            ('share/icons/hicolor/scalable/apps', ['com.arminstraub.krop.svg'])
+            ('share/icons/hicolor/scalable/apps', ['com.arminstraub.krop.svg']),
+            ('share/kroppy', ['CHANGELOG.md']),
         ],
         # https://pypi.org/classifiers/
         classifiers = [

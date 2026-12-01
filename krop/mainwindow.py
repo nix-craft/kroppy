@@ -137,13 +137,20 @@ class MainWindow(QMainWindow):
         self.ui=Ui_MainWindow()
         self.ui.setupUi(self)
         self.setWindowTitle("kroppy")
+        help_menu = self.menuBar().addMenu(self.tr("&Help"))
         about = QAction(self.tr("About kroppy"), self)
         menu_role = getattr(QAction, "MenuRole", None)
         about_role = getattr(menu_role, "AboutRole", None) if menu_role else getattr(QAction, "AboutRole", None)
         if about_role is not None:
             about.setMenuRole(about_role)
         about.triggered.connect(self.slotAbout)
-        self.menuBar().addMenu(self.tr("&Help")).addAction(about)
+        help_menu.addAction(about)
+        changelog = QAction(self.tr("View Changelog"), self)
+        no_role = getattr(menu_role, "NoRole", None) if menu_role else getattr(QAction, "NoRole", None)
+        if no_role is not None:
+            changelog.setMenuRole(no_role)
+        changelog.triggered.connect(self.slotChangelog)
+        help_menu.addAction(changelog)
         settings_menu = self.menuBar().addMenu(self.tr("&Settings"))
         log_prefs = QAction(self.tr("Run log..."), self)
         log_prefs.triggered.connect(self.slotLogPreferences)
@@ -513,6 +520,31 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, self.tr("About kroppy"),
                 self.tr("<h3>kroppy %s</h3>"
                     "<p>A tool to crop PDF files.</p>") % __version__)
+
+    def slotChangelog(self):
+        from krop.changelog import load_changelog_html
+        html, err = load_changelog_html()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(self.tr("kroppy Changelog"))
+        dlg.resize(640, 520)
+        layout = QVBoxLayout(dlg)
+        view = QTextBrowser()
+        view.setOpenExternalLinks(True)
+        if err:
+            view.setPlainText(err)
+        else:
+            view.setHtml(html)
+        layout.addWidget(view)
+        try:
+            close = QDialogButtonBox.StandardButton.Close
+        except AttributeError:
+            close = QDialogButtonBox.Close
+        buttons = QDialogButtonBox(close)
+        buttons.rejected.connect(dlg.reject)
+        buttons.accepted.connect(dlg.accept)
+        layout.addWidget(buttons)
+        runner = getattr(dlg, "exec", None) or getattr(dlg, "exec_")
+        runner()
 
     def openFile(self, fileName, recoverCrops=None):
         if fileName:
