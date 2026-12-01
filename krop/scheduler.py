@@ -293,3 +293,20 @@ class Scheduler(object):
     def all_visited(self):
         with self._lock:
             return self.page_count > 0 and all(index in self.scanned for index in range(self.page_count))
+
+    def page_scan_states(self):
+        """queued, analyzing, done, or failed for each 0-based page."""
+        with self._lock:
+            states = []
+            running = self.running_page
+            for index in range(self.page_count):
+                mode = self.scanned.get(index)
+                if mode == "error":
+                    states.append("failed")
+                elif index in self.scanned:
+                    states.append("done")
+                elif running is not None and int(running) == int(index):
+                    states.append("analyzing")
+                else:
+                    states.append("queued")
+            return states

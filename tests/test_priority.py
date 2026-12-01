@@ -206,3 +206,19 @@ def test_busy_overlay_tracks_the_newest_preview_token(window, qapp):
     assert viewer.busyVisible()
     viewer.clearBusy()
     assert not viewer.busyVisible()
+
+
+def test_scheduler_reports_page_scan_states():
+    from krop.scheduler import Scheduler
+    sched = Scheduler(idle_delay=0)
+    sched.configure(3, 0)
+    assert sched.page_scan_states() == ["queued", "queued", "queued"]
+    sched.set_running(1, 0)
+    assert sched.page_scan_states() == ["analyzing", "queued", "queued"]
+    sched.mark_scanned(0, "full")
+    sched.clear_running()
+    sched.set_running(3, 1)
+    assert sched.page_scan_states() == ["done", "analyzing", "queued"]
+    sched.mark_scanned(2, "error")
+    sched.clear_running()
+    assert sched.page_scan_states() == ["done", "queued", "failed"]

@@ -700,7 +700,9 @@ def test_shared_image_row_appears_before_later_page(window, qapp):
     })
     qapp.processEvents()
     row = w.analysisPanel.tree.topLevelItem(2)
-    assert row.text(1) == "pending"
+    assert row.text(1) == ""
+    from krop.analyzepanel import STATUS_QUEUED
+    assert row.text(6) == STATUS_QUEUED
     assert row.childCount() == 1
     assert "xref 9" in row.child(0).text(1)
     assert "p1, p3" in row.child(0).toolTip(1)
@@ -1249,3 +1251,81 @@ def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
     assert page2.text(3) == "0"
     notes = [page2.child(i).text(1) for i in range(page2.childCount())]
     assert NO_IMAGES_NOTE in notes
+
+
+def test_page_row_status_updates_live(window, qapp):
+    """Page rows show queued, analyzing, done, failed, and cancelled at a glance."""
+    from krop.analyzepanel import (
+        STATUS_ANALYZING,
+        STATUS_CANCELLED,
+        STATUS_DONE,
+        STATUS_FAILED,
+        STATUS_QUEUED,
+    )
+    from krop.analyze import NO_IMAGES_NOTE as NOTE
+
+    panel = window.analysisPanel
+    panel.show()
+    qapp.processEvents()
+    panel.begin(3)
+    qapp.processEvents()
+    headers = [panel.tree.headerItem().text(i) for i in range(panel.tree.columnCount())]
+    assert headers[-1] == "Status"
+    assert all(panel.page_status_text(n) == STATUS_QUEUED for n in (1, 2, 3))
+
+    panel._scheduler.set_running(1, 0)
+    panel._refresh_page_status()
+    qapp.processEvents()
+    assert panel.page_status_text(1) == STATUS_ANALYZING
+    assert panel.page_status_text(2) == STATUS_QUEUED
+    assert panel.page_status_text(3) == STATUS_QUEUED
+
+    panel.add_page({
+        "page": 1, "label": "COLOR", "target": "color", "images": [
+            {"xref": 5, "detail": "xref 5 1ch", "target": "keep", "target_text": "keep"},
+        ], "image_count": 1, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    assert panel.page_status_text(1) == STATUS_DONE
+    assert "COLOR" in panel.tree.topLevelItem(0).text(1)
+
+    panel.add_page({
+        "page": 2, "label": "BW", "target": "bw-1", "images": [],
+        "image_count": 0, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    assert panel.page_status_text(2) == STATUS_DONE
+    notes = [panel.tree.topLevelItem(1).child(i).text(1) for i in range(panel.tree.topLevelItem(1).childCount())]
+    assert NOTE in notes
+
+    panel._scheduler.mark_scanned(2, "error")
+    panel._refresh_page_status()
+    qapp.processEvents()
+    assert panel.page_status_text(3) == STATUS_FAILED
+    # Pages already analyzed stay done even after a later failure on another page.
+    assert panel.page_status_text(1) == STATUS_DONE
+    assert panel.page_status_text(2) == STATUS_DONE
+
+    panel.cancel_pending()
+    qapp.processEvents()
+    assert panel.page_status_text(1) == STATUS_DONE
+    assert panel.page_status_text(2) == STATUS_DONE
+    # Page 3 was failed, not merely unfinished.
+    assert panel.page_status_text(3) == STATUS_FAILED
+
+
+def test_cancel_marks_unfinished_pages_cancelled(window, qapp):
+    from krop.analyzepanel import STATUS_CANCELLED, STATUS_DONE, STATUS_QUEUED
+
+    panel = window.analysisPanel
+    panel.begin(2)
+    qapp.processEvents()
+    assert panel.page_status_text(1) == STATUS_QUEUED
+    panel.add_page({
+        "page": 1, "label": "BW", "target": "bw-1", "images": [], "image_count": 0,
+    })
+    qapp.processEvents()
+    panel.cancel_pending()
+    qapp.processEvents()
+    assert panel.page_status_text(1) == STATUS_DONE
+    assert panel.page_status_text(2) == STATUS_CANCELLED

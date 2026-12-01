@@ -1511,6 +1511,10 @@ class MainWindow(QMainWindow):
             return
         self._analysis_job = None
         try:
+            self.analysisPanel.cancel_pending()
+        except Exception:
+            pass
+        try:
             job.cancel.set()
             for sig, slot in ((job.done, self._onAnalysis),
                               (job.page_ready, self.analysisPanel.add_page),

@@ -13,6 +13,27 @@ try:
 except Exception:
     _XREF = 257
 _PAGES = _XREF + 1
+STATUS_COL = 6
+STATUS_QUEUED = "… queued"
+STATUS_ANALYZING = "⏳ analyzing"
+STATUS_DONE = "✓ done"
+STATUS_FAILED = "⚠ failed"
+STATUS_CANCELLED = "cancelled"
+_STATUS_LABELS = {
+    "queued": STATUS_QUEUED,
+    "analyzing": STATUS_ANALYZING,
+    "done": STATUS_DONE,
+    "failed": STATUS_FAILED,
+    "cancelled": STATUS_CANCELLED,
+}
+_STATUS_COLORS = {
+    "queued": "#5F6368",
+    "analyzing": "#0B57D0",
+    "done": "#1B7F3A",
+    "failed": "#B3261E",
+    "cancelled": "#5F6368",
+}
+
 
 
 def _page_list(pages, fallback):
@@ -355,8 +376,9 @@ class AnalysisPanel(QDockWidget):
         layout.addLayout(threshold_row)
         self.tree = QTreeWidget()
         self.tree.setObjectName("analysisTree")
-        self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size"])
+        self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size", "Status"])
         self.tree.setColumnWidth(0, 50)
+        self.tree.setColumnWidth(STATUS_COL, 120)
         self.tree.setSelectionMode(_SINGLE)
         self.tree.setSelectionBehavior(_ROWS)
         self.tree.setFocusPolicy(_FOCUS)
@@ -368,7 +390,7 @@ class AnalysisPanel(QDockWidget):
         self.tree.itemPressed.connect(self._on_clicked)
         self.tree.itemSelectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.tree)
-        self.legend = QLabel("orange = error over limit; measuring… = size still being computed")
+        self.legend = QLabel("… queued, ⏳ analyzing, ✓ done, ⚠ failed; orange = error over limit; measuring… = size still being computed")
         self.legend.setObjectName("analysisLegend")
         self.legend.setWordWrap(True)
         layout.addWidget(self.legend)
@@ -396,6 +418,7 @@ class AnalysisPanel(QDockWidget):
         self._urgent = None
         self._finalized = False
         self._failed = False
+        self._cancelled = False
         if getattr(self, "_scheduler", None) is not None:
             self._scheduler.configure(0, 0)
         self.summary.setText("Analyzing %s…" % name)
@@ -571,6 +594,7 @@ class AnalysisPanel(QDockWidget):
         self._refresh_progress()
 
     def _refresh_progress(self):
+        self._refresh_page_status()
         if getattr(self, "_scheduler", None) is None or self._scheduler.page_count <= 0:
             return
         page = self._follow_page or (self._scheduler.focus + 1)
@@ -632,6 +656,7 @@ class AnalysisPanel(QDockWidget):
         if not message:
             message = "Analysis failed: %s" % exc
         self.summary.setText(message)
+        self._refresh_page_status()
         try:
             from krop.activitylog import log
             log("ANALYZE", "failed: %s" % message)
@@ -915,10 +940,11 @@ class AnalysisPanel(QDockWidget):
         return plan
 
     def _fill(self, data):
-        self.tree.clear()
         if not data:
             self.summary.setText("Analysis cancelled.")
+            self.cancel_pending()
             return
+        self.tree.clear()
         if data.get("error"):
             message = data.get("message")
             if not message:
@@ -932,7 +958,7 @@ class AnalysisPanel(QDockWidget):
         for page in data["pages"]:
             if not page:
                 continue
-            row = QTreeWidgetItem(["", "", "", "", "", ""])
+            row = QTreeWidgetItem(["", "", "", "", "", "", ""])
             row.setData(0, _USER, page["page"])
             self._fill_row(row, page)
             self.tree.addTopLevelItem(row)
@@ -975,6 +1001,8 @@ class AnalysisPanel(QDockWidget):
 
     def begin(self, count):
         """Show one pending row per page. Filled in as each page finishes."""
+        self._cancelled = False
+        self._failed = False
         self._selecting = True
         self._arrived = 0
         self._total = int(count)
@@ -983,16 +1011,18 @@ class AnalysisPanel(QDockWidget):
             self.tree.clear()
             self.summary.setText("Analyzing… 0/%d" % count)
             for number in range(1, int(count) + 1):
-                row = QTreeWidgetItem([str(number), "pending", "", "", "", ""])
+                row = QTreeWidgetItem([str(number), "", "", "", "", "", ""])
                 row.setData(0, _USER, number)
+                self._set_page_status(row, "queued")
                 self.tree.addTopLevelItem(row)
         finally:
             self._selecting = False
         self._select_followed()
-        if self._path and getattr(self, "_scheduler", None) is not None:
+        if getattr(self, "_scheduler", None) is not None:
             focus = (self._follow_page or 1) - 1
             self._scheduler.configure(int(count), focus)
-            self._submit_available()
+            if self._path:
+                self._submit_available()
 
     def show_shared_image(self, im):
         """Attach an already-analyzed shared image to every page that uses it."""
@@ -1043,7 +1073,7 @@ class AnalysisPanel(QDockWidget):
         try:
             row = self._row_for_page(page["page"])
             if row is None:
-                row = QTreeWidgetItem(["", "", "", "", "", ""])
+                row = QTreeWidgetItem(["", "", "", "", "", "", ""])
                 row.setData(0, _USER, page["page"])
                 self.tree.addTopLevelItem(row)
             self._fill_row(row, page)
@@ -1095,6 +1125,7 @@ class AnalysisPanel(QDockWidget):
             child = QTreeWidgetItem(["", note, "", "", "", ""])
             child.setData(0, _USER, page["page"])
             row.addChild(child)
+        self._set_page_status(row, "done")
 
     def _install_combo(self, child, im):
         combo = QComboBox()
@@ -1323,6 +1354,60 @@ class AnalysisPanel(QDockWidget):
         self.focus_changed.emit(page)
         self.preview_changed.emit()
         self._refresh_progress()
+
+
+    def cancel_pending(self):
+        """Mark pages that are not done as cancelled. Done rows stay done."""
+        self._cancelled = True
+        self._refresh_page_status()
+
+    def page_status_text(self, page):
+        """Visible status label for a 1-based page, or empty if there is no row."""
+        row = self._row_for_page(page)
+        if row is None:
+            return ""
+        return row.text(STATUS_COL)
+
+    def _status_for_page(self, page):
+        rec = (self._pages or {}).get(int(page))
+        if rec is not None:
+            return "done"
+        sched = getattr(self, "_scheduler", None)
+        state = None
+        if sched is not None and sched.page_count > 0:
+            states = sched.page_scan_states()
+            index = int(page) - 1
+            if 0 <= index < len(states):
+                state = states[index]
+        if state == "failed":
+            return "failed"
+        if state == "done":
+            return "done"
+        if state == "analyzing":
+            return "analyzing"
+        if getattr(self, "_cancelled", False) or getattr(self, "_failed", False):
+            return "cancelled"
+        return "queued"
+
+    def _set_page_status(self, row, state):
+        label = _STATUS_LABELS.get(state, STATUS_QUEUED)
+        row.setText(STATUS_COL, label)
+        try:
+            role = Qt.ItemDataRole.ForegroundRole
+        except AttributeError:
+            role = Qt.ForegroundRole
+        color = QColor(_STATUS_COLORS.get(state, _STATUS_COLORS["queued"]))
+        row.setData(STATUS_COL, role, QBrush(color))
+        row.setData(0, role, QBrush(color))
+        row.setToolTip(STATUS_COL, label)
+
+    def _refresh_page_status(self):
+        for i in range(self.tree.topLevelItemCount()):
+            row = self.tree.topLevelItem(i)
+            page = self._page_of(row)
+            if not page:
+                continue
+            self._set_page_status(row, self._status_for_page(page))
 
     def _row_for_page(self, page):
         for i in range(self.tree.topLevelItemCount()):
