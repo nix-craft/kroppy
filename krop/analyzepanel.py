@@ -987,24 +987,15 @@ class AnalysisPanel(QDockWidget):
         limit = float(self.error_threshold())
         mae = result.get("error_mae")
         p995 = result.get("error_p995")
-        try:
-            tail = max(16.0, limit * 4.0)
-            over = False
-            if result.get("gate") == "max":
-                mx = result.get("error_max")
-                if mx is not None and float(mx) > limit:
-                    over = True
-            else:
-                if mae is not None and float(mae) > limit:
-                    over = True
-                if p995 is not None and float(p995) > tail:
-                    over = True
-        except (TypeError, ValueError):
-            over = False
+        from krop.imagetarget import candidate_is_over
+        over = candidate_is_over(
+            target, mae, p995, limit, near_binary=result.get("near_binary"))
         fields = dict(result)
         fields["id"] = target
         fields["over"] = over
         fields["pending"] = False
+        if result.get("near_binary") is not None:
+            fields["near_binary"] = result.get("near_binary")
         for im in matches:
             for cand in im.get("candidates") or []:
                 if cand.get("id") == target:

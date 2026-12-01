@@ -11,6 +11,12 @@ is acceptable when
 
 The default threshold is 4, so the percentile limit is 16. The true maximum
 is still recorded as error_max, but it does not mark the row over the limit.
+
+1bpp and JBIG2 of an already-near-binary scan (about 90% of pixels already
+ink or paper) are judged on MAE alone. Scanner antialiasing at edges inflates
+p99.5 and max even when the mean error is small; MAE already reflects how
+much of the page is mid-gray. A color or continuous-tone page still has to
+pass both MAE and p99.5, so a bad 1bpp reduction stays over the limit.
 Pixels of a
 large image are strided down to about 200 000 samples for this search; the
 stride is regular, so thin features still contribute to the mean. Candidates
@@ -39,6 +45,56 @@ _ENCODE_PIXELS = 1500000
 def _limit(threshold):
     threshold = float(threshold)
     return threshold, max(16.0, threshold * 4.0)
+
+
+# A scanned page of ink on paper is already almost binary; mid-gray lives
+# only on antialiased edges. Thresholding those edges produces a fat error
+# tail even when the page looks right as 1bpp.
+NEAR_BINARY_TOL = 16
+NEAR_BINARY_FRAC = 0.90
+BILEVEL_TARGETS = ("1bpp", "jbig2")
+
+
+def is_near_binary(sample, tol=NEAR_BINARY_TOL, frac=NEAR_BINARY_FRAC):
+    """True when almost every pixel is already ink or paper."""
+    import numpy as np
+    if sample is None:
+        return False
+    arr = np.asarray(sample)
+    if arr.size == 0:
+        return False
+    if arr.ndim >= 3 and arr.shape[-1] >= 3:
+        rgb = arr[..., :3].astype(np.float32)
+        y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    else:
+        y = arr.astype(np.float32)
+    return float(np.mean((y <= tol) | (y >= 255 - tol))) >= frac
+
+
+def candidate_is_over(target_id, mae, p995, threshold, sample=None, near_binary=None):
+    """Whether a candidate exceeds the documented error limits.
+
+    1bpp/JBIG2 of a near-binary scan is judged on MAE only. Other targets
+    also need p99.5 <= max(16, 4 * threshold). Max error is never a gate.
+    """
+    threshold, max_ok = _limit(threshold if threshold is not None else 4.0)
+    tid = str(target_id or "")
+    try:
+        if mae is not None and float(mae) > float(threshold):
+            return True
+    except (TypeError, ValueError):
+        pass
+    if tid in BILEVEL_TARGETS:
+        if near_binary is None:
+            near_binary = is_near_binary(sample)
+        if near_binary:
+            return False
+    try:
+        if p995 is not None and float(p995) > float(max_ok):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return False
 
 
 def document_target_ids():
@@ -614,21 +670,27 @@ def _desky_target(tid):
 
 
 def _eval_desky(viewed, tid, threshold, stored, neutral_tol=0, raw_jpeg=None):
-    """Size and max-error gate from the desky-scan-tools encoders."""
+    """Size and error from the desky-scan-tools encoders, gated as documented."""
     from krop.pdfimage import encode_stream
     blob = encode_stream(viewed, tid, max_err=threshold, raw_jpeg=raw_jpeg, neutral_tol=neutral_tol)
     if not blob:
         entry = _entry(tid, None, None, None, True, stored, None, stored)
-        entry["gate"] = "max"
+        entry["gate"] = "p995"
         entry["refused"] = True
         entry["note"] = "refused: encoder left this image unchanged"
         return entry
     mx = blob.get("max_err")
     mae = blob.get("mean_err")
     p995 = blob.get("p995", mx)
-    over = bool(blob.get("over")) or (threshold is not None and mx is not None and float(mx) > float(threshold))
+    near = is_near_binary(viewed)
+    # The encoder may still flag over on max error; Analysis uses the
+    # documented MAE + p99.5 rule (MAE only for 1bpp of a near-binary
+    # scan). Max is recorded, not used as a hard gate.
+    over = candidate_is_over(tid, mae, p995, threshold, near_binary=near)
     entry = _entry(tid, mae, p995, mx, over, len(blob["data"]), blob.get("codec"), stored)
-    entry["gate"] = "max"
+    entry["gate"] = "mae" if (tid in BILEVEL_TARGETS and near) else "p995"
+    entry["near_binary"] = near
+    entry["desky"] = True
     return entry
 
 
@@ -680,8 +742,12 @@ def _eval_target(viewed, target_id, filt, full_pixels, stored, threshold, max_ok
     else:
         return None
     mae, p995, mx = _error_against(viewed, recon)
-    over = mae > threshold or p995 > max_ok
-    return _entry(tid, mae, p995, mx, over, est, codec, stored)
+    near = is_near_binary(viewed)
+    over = candidate_is_over(tid, mae, p995, threshold, near_binary=near)
+    entry = _entry(tid, mae, p995, mx, over, est, codec, stored)
+    entry["gate"] = "mae" if (tid in BILEVEL_TARGETS and near) else "p995"
+    entry["near_binary"] = near
+    return entry
 
 
 def _entry(target_id, mae, p995, mx, over, est, codec, stored):
@@ -934,22 +1000,20 @@ def _encode_timed(path, xref, target_id, stored, filt):
     if not encoded:
         stages_take()
         entry = _entry(target_id, None, None, None, True, stored, filt or None, stored)
-        entry["gate"] = "max"
+        entry["gate"] = "p995"
         entry["refused"] = True
         entry["note"] = "refused: encoder left this image unchanged"
         return entry
     mae = encoded.get("mean_err", 0.0)
     mx = encoded.get("max_err", 0)
     p995 = encoded.get("p995", mx)
-    if encoded.get("gate") == "max":
-        over = bool(encoded.get("over")) or float(mx) > threshold
-    else:
-        over = mae > threshold or p995 > max_ok
+    near = is_near_binary(arr)
+    over = candidate_is_over(target_id, mae, p995, threshold, near_binary=near)
     entry = _entry(
         target_id, mae, p995, mx, over, len(encoded["data"]),
         encoded.get("codec") or "", stored)
-    if encoded.get("gate"):
-        entry["gate"] = encoded["gate"]
+    entry["gate"] = "mae" if (str(target_id) in BILEVEL_TARGETS and near) else "p995"
+    entry["near_binary"] = near
     if src and src.get("sha"):
         encoded["source_sha"] = src["sha"]
     remember(os.path.abspath(path), int(xref), target_id, encoded, entry, stages_take())

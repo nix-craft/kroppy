@@ -873,10 +873,11 @@ def test_error_threshold_changes_target(tmp_path):
     # original 8-bit samples is not smaller, so the target stays "keep".
     assert tight["target"] in ("keep", "gray-8")
     assert tight["error_mae"] == 0
-    # desky-scan-tools gates on max error. 1-bit Otsu of a ramp exceeds 80;
-    # 2-bit gray (steps of 85, max error 42) is the smallest encoding that passes.
-    assert loose["target"] == "gray-2"
-    assert loose["error_max"] <= 80
+    # A loose threshold of 80 is judged on MAE and p99.5, not max error,
+    # so 1-bit of a ramp (MAE around 32) can be the smallest target that
+    # passes. At zero tolerance the same image stays keep or gray-8.
+    assert loose["target"] in ("1bpp", "jbig2", "gray-2")
+    assert loose["error_mae"] <= 80
 
 
 def test_panel_lists_each_image(window, tmp_path, qapp):
@@ -1389,6 +1390,58 @@ def test_image_row_uses_panel_width_and_wide_popup(window, qapp):
     assert view.minimumWidth() >= longest
     assert view.minimumWidth() >= view_w - 8
     combo.hidePopup()
+
+
+def test_candidate_is_over_skips_tail_on_near_binary_1bpp():
+    import numpy as np
+    from krop.imagetarget import candidate_is_over, is_near_binary
+
+    near = np.zeros((120, 120), np.uint8)
+    near[:, 60:] = 255
+    near[:, 59] = 80
+    near[:, 60] = 175
+    assert is_near_binary(near)
+    # MAE is well under the default 4, but p99.5 and max look like a failure.
+    assert not candidate_is_over("1bpp", 1.49, 83.0, 4, sample=near)
+    assert not candidate_is_over("jbig2", 1.49, 83.0, 4, sample=near)
+    assert candidate_is_over("1bpp", 5.0, 83.0, 4, sample=near)
+    # gray-2 still uses the p99.5 cap.
+    assert candidate_is_over("gray-2", 0.5, 34.0, 4, sample=near)
+    # gray-4 of a scan: max 8 would have failed the old desky max-vs-MAE gate.
+    assert not candidate_is_over("gray-4", 0.06, 5.0, 4, sample=near)
+
+    color = np.zeros((40, 40, 3), np.uint8)
+    color[:, :, 0] = 200
+    color[:, :, 1] = 40
+    color[:, :, 2] = 30
+    color[20:, :, 1] = 180
+    assert not is_near_binary(color)
+    assert candidate_is_over("1bpp", 35.0, 208.0, 4, sample=color)
+
+
+def test_scan_like_1bpp_is_under_default_threshold(tmp_path):
+    """Antialiased edges inflate p99.5, but a near-binary scan's 1bpp is acceptable."""
+    import numpy as np
+    doc = pymupdf.open()
+    page = doc.new_page()
+    arr = np.zeros((200, 200), np.uint8)
+    arr[:, 100:] = 255
+    arr[:, 97] = 40
+    arr[:, 98] = 80
+    arr[:, 99] = 120
+    arr[:, 100] = 160
+    arr[:, 101] = 200
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, 200, 200, arr.tobytes(), False)
+    page.insert_image(pymupdf.Rect(72, 72, 300, 300), pixmap=pix)
+    path = str(tmp_path / "scanlike.pdf")
+    _save(doc, path)
+    im = analyze_file(path, threshold=4)["pages"][0]["images"][0]
+    one = next(c for c in im["candidates"] if c["id"] == "1bpp")
+    assert one["error_mae"] <= 4
+    assert one["error_p995"] > 16
+    assert one["error_max"] > 4
+    assert one["over"] is False
+    assert im["recommended_target"] in ("1bpp", "jbig2")
 
 
 def test_document_target_applies_and_falls_back(window, tmp_path, qapp):
