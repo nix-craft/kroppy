@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** After a finished analysis, Trim Margins on all pages (individual selections) no longer overwrites later pages with another page's results. Walking the pages no longer yanks the Analysis focus, and a late cheap first-pass result cannot replace a completed full page.
+
 - **Fix:** A page's Analysis Status stays at first pass or measuring N/M until every image on that page has a full analysis, all candidate targets have been measured, and the smallest safe target (or a pick you made) is selected. Only then does it turn into a green done.
 - **Fix:** The left Basic/Advanced/Help settings panel defaults to the width of its labels plus a small margin, and the splitter can be dragged narrower than a long checkbox or group title. A width you choose is still remembered the next time kroppy starts.
 - **Feature:** The Analysis Target column header, page-row Target cells, and each image's target dropdown have tooltips that explain what is shown: the page-level label versus the storage format written on Save, that Recommended is the smallest safe choice, that keep leaves the original stream unchanged, and that orange means the choice is over the error limit.

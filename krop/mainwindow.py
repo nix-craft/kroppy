@@ -1113,6 +1113,7 @@ class MainWindow(QMainWindow):
         progress = QProgressDialog(self.tr("Trimming margins..."), self.tr("Cancel"), 0, n, self)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(500)
+        self.viewer._suspend_analysis_follow = True
         try:
             for idx in range(n):
                 progress.setValue(idx)
@@ -1127,6 +1128,7 @@ class MainWindow(QMainWindow):
                     self.trimMarginsSelection(sel)
             progress.setValue(n)
         finally:
+            self.viewer._suspend_analysis_follow = False
             self._finish_trim_request()
             self.ui.checkTrimUseAllPages.setChecked(useAll)
             self.viewer.currentPageIndex = orig

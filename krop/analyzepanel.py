@@ -836,11 +836,17 @@ class AnalysisPanel(QDockWidget):
             index = payload.get("page")
             if rec:
                 mode = "cheap" if payload.get("cheap") else "full"
-                self._scheduler.mark_scanned(index, mode)
-                self.add_page(rec)
-                if mode == "full":
-                    for im in rec.get("images") or []:
-                        self._queue_ladder(im)
+                already = (self._pages or {}).get(int(index) + 1) if hasattr(self, "_pages") else None
+                if mode == "cheap" and (
+                        (already and already.get("scan") == "full")
+                        or self._scheduler.scanned.get(int(index)) == "full"):
+                    self._scheduler.note_not_queued(index)
+                else:
+                    self._scheduler.mark_scanned(index, mode)
+                    self.add_page(rec)
+                    if mode == "full":
+                        for im in rec.get("images") or []:
+                            self._queue_ladder(im)
             else:
                 self._scheduler.note_not_queued(index)
             self._refresh_progress()
@@ -1226,6 +1232,9 @@ class AnalysisPanel(QDockWidget):
             return
         if not hasattr(self, "_pages"):
             self._pages = {}
+        already = self._pages.get(page["page"])
+        if already and already.get("scan") == "full" and page.get("scan") == "cheap":
+            return
         self._pages[page["page"]] = page
         self._selecting = True
         try:

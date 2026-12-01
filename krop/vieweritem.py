@@ -404,7 +404,7 @@ class AbstractViewerItem(QGraphicsItem):
             idx = 0
         self._currentPageIndex = idx
         panel = getattr(self.mainwindow, "analysisPanel", None)
-        if panel is not None:
+        if panel is not None and not getattr(self, "_suspend_analysis_follow", False):
             panel.follow_page(idx + 1)
 
         img = self.getImage(idx)
