@@ -307,6 +307,8 @@ class MainWindow(QMainWindow):
         index = basic.indexOf(hard) if basic is not None and hard is not None else -1
         if basic is not None and index >= 0:
             basic.insertWidget(index + 1, self.checkDedup)
+            # Leave room for the next group-box title so it does not overlap.
+            basic.insertSpacing(index + 2, 12)
         elif basic is not None:
             basic.addWidget(self.checkDedup)
         # [skip-region patch] minimum white gap that counts as a break between regions
@@ -410,6 +412,8 @@ class MainWindow(QMainWindow):
         geometry = settings.value("Window/Geometry", "")
         if geometry:
             self.restoreGeometry(geometry)
+        from krop.wrapctrl import fit_window_to_screen
+        fit_window_to_screen(self)
         splitter = settings.value("Window/Splitter", "")
         self._splitter_state = splitter
         self._splitter_restored = bool(splitter)
@@ -927,6 +931,8 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         QMainWindow.showEvent(self, event)
+        from krop.wrapctrl import fit_window_to_screen
+        fit_window_to_screen(self)
         self._apply_left_panel_startup_width()
 
     def slotSplitterMoved(self, pos, idx):

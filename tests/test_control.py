@@ -47,6 +47,7 @@ def test_target_names_and_cli_args():
         "xref": 59, "which": "preview_display", "path": "/tmp/p.png",
     }
     assert build_args("state", []) == {}
+    assert build_args("layout", []) == {}
     assert build_args("analysis", []) == {}
     assert build_args("analysis", ["2"]) == {"page": 2}
 
@@ -290,3 +291,34 @@ def test_main_control_flag_answers_ping_and_state(tmp_path, short_runtime):
     assert "referenced before assignment" not in err
     assert "control socket failed" not in err
     assert proc.returncode == 0, err
+
+
+def test_layout_command_reports_panel(window, qapp, short_runtime):
+    sock = control_sock(short_runtime)
+    server = start_control(window, sock)
+    assert server is not None
+    window.resize(949, 736)
+    window.show()
+    qapp.processEvents()
+    report = _call(qapp, sock, "layout")
+    assert report["window"]["width"] > 0 and report["window"]["height"] > 0
+    assert report["available"] is not None
+    assert "x" in report["available"] and report["available"]["height"] > 0
+    assert "fits_screen" in report
+    assert len(report["splitter"]) >= 2
+    panel = report["left_panel"]
+    assert panel["needed"] > 0
+    assert panel["actual"] >= panel["needed"] - 2
+    assert panel["tab"] > 0
+    texts = [c["text"] for c in report["controls"]]
+    assert any("Include pages without selections" in t for t in texts)
+    assert any("Merge identical images" in t for t in texts)
+    visible_buttons = [
+        c for c in report["controls"]
+        if c["visible"] and c["kind"] in ("checkbox", "radio")
+    ]
+    assert visible_buttons
+    assert all(not c["wrapped"] and not c["clipped"] for c in visible_buttons)
+    assert report["overlaps"] == []
+    server.stop()
+    qapp.processEvents()

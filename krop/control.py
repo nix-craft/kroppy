@@ -319,6 +319,10 @@ class ControlServer(object):
     def _cmd_state(self, args, sock, req_id):
         return _state(self.window)
 
+    def _cmd_layout(self, args, sock, req_id):
+        from krop.wrapctrl import left_panel_layout_report
+        return left_panel_layout_report(self.window)
+
     def _cmd_open(self, args, sock, req_id):
         path = args.get("path")
         if not path:

@@ -167,13 +167,15 @@ class LeftPane(QWidget):
 
 
 def _layout_chrome(widget, ancestor):
-    """Horizontal layout margins between widget and ancestor (exclusive)."""
+    """Horizontal layout margins and group-box insets up to ancestor."""
     extra = 0
     current = widget
     while current is not None and current is not ancestor:
         parent = current.parentWidget()
         if parent is None:
             break
+        if isinstance(parent, QGroupBox):
+            extra += _group_box_inset(parent)
         layout = parent.layout()
         if layout is not None:
             try:
@@ -184,6 +186,8 @@ def _layout_chrome(widget, ancestor):
                 margins = layout.contentsMargins()
                 extra += margins.left() + margins.right()
         current = parent
+    if isinstance(ancestor, QTabWidget):
+        extra += _tab_frame_inset(ancestor)
     return extra
 
 
@@ -200,25 +204,304 @@ def _scrollbar_extent(widget):
     return max(0, int(value or 0))
 
 
+def _group_box_inset(group):
+    """Horizontal pixels a group box keeps outside its contents rect."""
+    opt = QStyleOptionGroupBox()
+    group.initStyleOption(opt)
+    hint = group.sizeHint()
+    width = max(int(hint.width()), 400)
+    height = max(int(hint.height()), 80)
+    opt.rect = QRect(0, 0, width, height)
+    inner = QRect()
+    try:
+        control = QStyle.ComplexControl.CC_GroupBox
+        sub = QStyle.SubControl.SC_GroupBoxContents
+    except AttributeError:
+        control = QStyle.CC_GroupBox
+        sub = QStyle.SC_GroupBoxContents
+    try:
+        inner = group.style().subControlRect(control, opt, sub, group)
+    except Exception:
+        inner = QRect()
+    if inner.isValid() and inner.width() > 0:
+        return max(0, width - inner.width())
+    cr = group.contentsRect()
+    if cr.isValid() and group.width() > 0 and cr.width() > 0:
+        return max(0, int(group.width()) - int(cr.width()))
+    try:
+        metric = QStyle.PixelMetric.PM_DefaultFrameWidth
+    except AttributeError:
+        metric = QStyle.PM_DefaultFrameWidth
+    try:
+        frame = group.style().pixelMetric(metric, opt, group)
+    except Exception:
+        frame = 2
+    return max(0, int(frame or 2) * 2 + 8)
+
+
+def _tab_frame_inset(tab):
+    """Frame around the tab pages, not including a scrollbar."""
+    style = tab.style()
+    try:
+        metric = QStyle.PixelMetric.PM_DefaultFrameWidth
+    except AttributeError:
+        metric = QStyle.PM_DefaultFrameWidth
+    try:
+        frame = style.pixelMetric(metric, None, tab)
+    except Exception:
+        frame = 0
+    return max(0, int(frame or 0) * 2)
+
+
+def _checkbox_row_width(widget):
+    """Unwrapped width of a checkbox or radio, including its indicator."""
+    opt = QStyleOptionButton()
+    widget.initStyleOption(opt)
+    iw, _ih, space = _indicator_size(widget, opt)
+    text = widget.fontMetrics().horizontalAdvance(widget.text() or "")
+    return iw + space + text + 4
+
+
+def _control_is_wrapped(widget):
+    """True when a checkbox or radio label uses more than one line."""
+    opt = QStyleOptionButton()
+    widget.initStyleOption(opt)
+    iw, _ih, space = _indicator_size(widget, opt)
+    text_w = max(0, int(widget.width()) - iw - space)
+    flags = int(_WORD_WRAP | _ALIGN_LEFT | _ALIGN_VCENTER)
+    bounds = widget.fontMetrics().boundingRect(
+        QRect(0, 0, text_w, 4000), flags, widget.text() or "")
+    return bounds.height() > widget.fontMetrics().height() + 2
+
+
 def preferred_left_panel_width(tab):
     """Startup width that fits every control label unwrapped.
 
-    Includes group and page margins and the vertical scrollbar, so the
-    first layout does not wrap or grow a horizontal scrollbar. Help
-    paragraphs that are meant to wrap are not used as a width floor.
-    The splitter can still be dragged narrower afterwards.
+    Counts the checkbox indicator, group-box frames, page and tab margins,
+    and the vertical scrollbar, so the first layout does not wrap or grow
+    a horizontal scrollbar. Help paragraphs that are meant to wrap are
+    not used as a width floor. The splitter can still be dragged narrower
+    afterwards.
     """
-    widths = [tab.sizeHint().width()]
-    for index in range(tab.count()):
-        page = tab.widget(index)
-        if page is not None:
-            widths.append(page.sizeHint().width() + _layout_chrome(page, tab))
+    widths = []
     for widget in tab.findChildren(QCheckBox) + tab.findChildren(QRadioButton):
-        widths.append(widget.sizeHint().width() + _layout_chrome(widget, tab))
+        widths.append(_checkbox_row_width(widget) + _layout_chrome(widget, tab))
     for group in tab.findChildren(QGroupBox):
-        widths.append(group.sizeHint().width() + _layout_chrome(group, tab))
+        title = (group.title() or "").strip()
+        if title:
+            title_w = group.fontMetrics().horizontalAdvance(title) + 16
+            widths.append(title_w + _layout_chrome(group, tab))
     for label in tab.findChildren(QLabel):
         if label.wordWrap() or not (label.text() or "").strip():
             continue
         widths.append(label.sizeHint().width() + _layout_chrome(label, tab))
+    if not widths:
+        widths.append(tab.sizeHint().width())
     return max(widths) + _scrollbar_extent(tab)
+
+
+def available_screen_geometry(widget):
+    """Usable area of the screen the widget will open on."""
+    screen = None
+    app = QApplication.instance()
+    if widget is not None:
+        try:
+            screen = widget.screen()
+        except Exception:
+            screen = None
+        if screen is None and app is not None:
+            try:
+                pos = widget.frameGeometry().topLeft()
+            except Exception:
+                pos = widget.pos()
+            try:
+                screen = app.screenAt(pos)
+            except Exception:
+                screen = None
+    if screen is None and app is not None:
+        screen = app.primaryScreen()
+    if screen is None:
+        return None
+    try:
+        geo = screen.availableGeometry()
+    except Exception:
+        return None
+    return geo
+
+
+def fit_window_to_screen(window):
+    """Shrink an oversized window and move it back onto the available screen.
+
+    Uses the screen's available geometry, so a saved size taller or wider
+    than the display is reduced, and a saved position that is off-screen
+    is pulled back. Returns True if the geometry was changed.
+    """
+    avail = available_screen_geometry(window)
+    if avail is None or not avail.isValid() or avail.width() < 50 or avail.height() < 50:
+        return False
+    frame = window.frameGeometry()
+    if frame.width() < 1 or frame.height() < 1:
+        frame = window.geometry()
+    width = min(max(int(frame.width()), 1), int(avail.width()))
+    height = min(max(int(frame.height()), 1), int(avail.height()))
+    x = int(frame.x())
+    y = int(frame.y())
+    if x + width > avail.x() + avail.width():
+        x = avail.x() + avail.width() - width
+    if y + height > avail.y() + avail.height():
+        y = avail.y() + avail.height() - height
+    if x < avail.x():
+        x = avail.x()
+    if y < avail.y():
+        y = avail.y()
+    if (frame.x() == x and frame.y() == y
+            and frame.width() == width and frame.height() == height):
+        return False
+    dx = window.geometry().x() - frame.x()
+    dy = window.geometry().y() - frame.y()
+    dw = frame.width() - window.width()
+    dh = frame.height() - window.height()
+    if dw < 0:
+        dw = 0
+    if dh < 0:
+        dh = 0
+    window.setGeometry(x + dx, y + dy, max(100, width - dw), max(100, height - dh))
+    return True
+
+
+def _rect(r):
+    return {"x": int(r.x()), "y": int(r.y()), "width": int(r.width()), "height": int(r.height())}
+
+
+def _widget_text(widget):
+    if isinstance(widget, QGroupBox):
+        return widget.title() or ""
+    if hasattr(widget, "text"):
+        return widget.text() or ""
+    return ""
+
+
+def _sibling_overlaps(widget):
+    """Visible same-parent siblings whose geometry overlaps this widget."""
+    parent = widget.parentWidget()
+    if parent is None:
+        return []
+    rect = widget.geometry()
+    found = []
+    for sibling in parent.children():
+        if sibling is widget or not isinstance(sibling, QWidget):
+            continue
+        if not sibling.isVisible():
+            continue
+        if sibling.parentWidget() is not parent:
+            continue
+        inter = rect.intersected(sibling.geometry())
+        if inter.width() > 1 and inter.height() > 1:
+            found.append({
+                "object_name": sibling.objectName() or "",
+                "text": _widget_text(sibling),
+                "x": int(inter.x()),
+                "y": int(inter.y()),
+                "width": int(inter.width()),
+                "height": int(inter.height()),
+            })
+    return found
+
+
+def left_panel_layout_report(window):
+    """Snapshot of window, screen, splitter, and left-panel control layout."""
+    tab = window.ui.tabWidget
+    splitter = window.ui.splitter
+    pane = splitter.widget(0)
+    pref = preferred_left_panel_width(tab)
+    sizes = [int(s) for s in splitter.sizes()]
+    geo = window.geometry()
+    frame = window.frameGeometry()
+    avail = available_screen_geometry(window)
+    fits = True
+    if avail is not None and avail.isValid():
+        fits = (
+            frame.x() >= avail.x() - 1
+            and frame.y() >= avail.y() - 1
+            and frame.x() + frame.width() <= avail.x() + avail.width() + 1
+            and frame.y() + frame.height() <= avail.y() + avail.height() + 1
+        )
+    controls = []
+    kinds = (
+        (QCheckBox, "checkbox"),
+        (QRadioButton, "radio"),
+        (QLabel, "label"),
+        (QGroupBox, "group"),
+    )
+    for typ, kind in kinds:
+        for widget in tab.findChildren(typ):
+            text = _widget_text(widget)
+            if kind == "label" and not (text or "").strip():
+                continue
+            if kind == "checkbox" or kind == "radio":
+                need = _checkbox_row_width(widget)
+            elif kind == "group":
+                title = (text or "").strip()
+                need = widget.fontMetrics().horizontalAdvance(title) + 16 if title else 0
+            else:
+                need = int(widget.sizeHint().width())
+            actual = int(widget.width())
+            hint = int(widget.sizeHint().width())
+            visible = bool(widget.isVisible())
+            wrapped = False
+            clipped = False
+            if visible and kind in ("checkbox", "radio"):
+                wrapped = _control_is_wrapped(widget)
+                clipped = actual + 2 < need
+            elif visible and kind == "label":
+                if widget.wordWrap():
+                    wrapped = True
+                else:
+                    clipped = actual + 2 < hint
+            elif visible and kind == "group":
+                clipped = actual + 2 < need
+            overlaps = _sibling_overlaps(widget) if visible else []
+            controls.append({
+                "kind": kind,
+                "object_name": widget.objectName() or "",
+                "text": text,
+                "visible": visible,
+                "size_hint_width": hint,
+                "actual_width": actual,
+                "needed_width": int(need),
+                "wrapped": wrapped,
+                "clipped": clipped,
+                "overlaps": overlaps,
+            })
+    all_overlaps = []
+    for item in controls:
+        for other in item["overlaps"]:
+            all_overlaps.append({
+                "text": item["text"],
+                "object_name": item["object_name"],
+                "other": other,
+            })
+    actual_panel = 0
+    if pane is not None and pane.width() > 0:
+        actual_panel = int(pane.width())
+    elif sizes:
+        actual_panel = sizes[0]
+    return {
+        "window": {
+            "x": int(geo.x()),
+            "y": int(geo.y()),
+            "width": int(geo.width()),
+            "height": int(geo.height()),
+            "frame": _rect(frame),
+        },
+        "available": _rect(avail) if avail is not None else None,
+        "fits_screen": bool(fits),
+        "splitter": sizes,
+        "left_panel": {
+            "needed": int(pref),
+            "actual": actual_panel,
+            "tab": int(tab.width()),
+        },
+        "controls": controls,
+        "overlaps": all_overlaps,
+    }

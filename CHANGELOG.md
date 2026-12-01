@@ -4,7 +4,13 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
-- **Fix:** The left settings panel opens wide enough to show every label without wrapping or horizontal scrolling, including the vertical scrollbar and margins. A saved splitter width below that floor is ignored; it can still be dragged narrower.
+- **Fix:** The left settings panel opens wide enough to show every label without wrapping or horizontal scrolling. The startup width includes the checkbox indicator, group-box frames, margins, and the vertical scrollbar, so a label such as Include pages without selections stays on one line. A saved splitter width below that floor is ignored; it can still be dragged narrower.
+
+- **Fix:** Merge identical images no longer overlaps the Extra operations group title.
+
+- **Fix:** Before the window is shown, kroppy reads the available geometry of the screen it will open on and shrinks or moves a saved size so the window fits on screen.
+
+- **Feature:** The control socket layout command reports window and screen geometry, splitter sizes, the left panel's needed versus actual width, and each label's wrap, clip, and overlap state.
 
 - **Fix:** After deferred candidate measurements finish, the recommended target is updated from the placeholder keep to the smallest safe option. wait_idle and the Analysis Status no longer stay stuck when the chosen target already moved on.
 

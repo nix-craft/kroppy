@@ -15,6 +15,7 @@ from krop.control import discover_sockets
 _USAGE = {
     "ping": [],
     "state": [],
+    "layout": [],
     "quit": [],
     "open": ["path"],
     "goto": ["page"],
