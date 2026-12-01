@@ -66,7 +66,13 @@ class _WrappingButton(object):
         return True
 
     def minimumSizeHint(self):
-        return QSize(_MIN_WIDTH, self.heightForWidth(_MIN_WIDTH))
+        # A single line, not the height at the 80px minimum width, so the
+        # settings page is not forced taller than its unwrapped labels and
+        # a vertical scrollbar is not reserved at startup.
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        _iw, ih, _space = _indicator_size(self, opt)
+        return QSize(_MIN_WIDTH, ih + 4)
 
     def heightForWidth(self, width):
         opt = QStyleOptionButton()
@@ -327,6 +333,14 @@ def wrap_tab_pages_for_scroll(tab):
         tab.setCurrentIndex(current)
 
 
+def _is_tab_or_scroll_chrome(widget):
+    """Stacked, scroll, and tab internals are already in the tab frame."""
+    name = widget.objectName() or ""
+    if name in ("qt_scrollarea_viewport", "qt_tabwidget_stackedwidget"):
+        return True
+    return isinstance(widget, (QStackedWidget, QScrollArea, QTabWidget))
+
+
 def _layout_chrome(widget, ancestor):
     """Horizontal layout margins and group-box insets up to ancestor."""
     extra = 0
@@ -335,17 +349,18 @@ def _layout_chrome(widget, ancestor):
         parent = current.parentWidget()
         if parent is None:
             break
-        if isinstance(parent, QGroupBox):
-            extra += _group_box_inset(parent)
-        layout = parent.layout()
-        if layout is not None:
-            try:
-                in_layout = layout.indexOf(current) != -1
-            except Exception:
-                in_layout = True
-            if in_layout:
-                margins = layout.contentsMargins()
-                extra += margins.left() + margins.right()
+        if not _is_tab_or_scroll_chrome(parent):
+            if isinstance(parent, QGroupBox):
+                extra += _group_box_inset(parent)
+            layout = parent.layout()
+            if layout is not None:
+                try:
+                    in_layout = layout.indexOf(current) != -1
+                except Exception:
+                    in_layout = True
+                if in_layout:
+                    margins = layout.contentsMargins()
+                    extra += margins.left() + margins.right()
         current = parent
     if isinstance(ancestor, QTabWidget):
         extra += _tab_frame_inset(ancestor)
@@ -459,10 +474,12 @@ def preferred_left_panel_width(tab, page=None):
     """Startup width that fits the Basic tab's labels unwrapped.
 
     Advanced and Help labels may wrap if the panel is this narrow. Counts
-    the checkbox indicator, group-box frames, page and tab margins, and
-    the vertical scrollbar. Help paragraphs that are meant to wrap are
-    not used as a width floor. The splitter can still be dragged narrower
-    afterwards, and labels then wrap instead of clipping.
+    the checkbox indicator, group-box frames, and the page and tab
+    margins. Unused stacked-widget and scroll-area margins are skipped,
+    and a vertical scrollbar is reserved only when one is actually shown.
+    Help paragraphs that are meant to wrap are not used as a width floor.
+    The splitter can still be dragged narrower afterwards, and labels
+    then wrap instead of clipping.
     """
     if page is None:
         page = basic_settings_page(tab)
@@ -481,7 +498,31 @@ def preferred_left_panel_width(tab, page=None):
         widths.append(label.sizeHint().width() + _layout_chrome(label, tab))
     if not widths:
         widths.append(tab.sizeHint().width())
-    return max(widths) + _scrollbar_extent(tab)
+    width = max(widths)
+    # Reserve a bar only when one is actually shown. The page sizeHint is
+    # often inflated by wrapped minimum heights, so it is not a reliable
+    # signal that the pane will scroll.
+    scroll = _page_scroll_area(page)
+    if scroll is not None:
+        bar = scroll.verticalScrollBar()
+        try:
+            shown = bar is not None and bar.isVisible() and bar.maximum() > 0
+        except Exception:
+            shown = False
+        if shown:
+            bar_w = int(bar.sizeHint().width() or 0)
+            width += max(bar_w, _scrollbar_extent(tab))
+    return width
+
+
+def _page_scroll_area(page):
+    """The QScrollArea that hosts a settings page, if any."""
+    current = page
+    while current is not None:
+        if isinstance(current, QScrollArea):
+            return current
+        current = current.parentWidget()
+    return None
 
 
 def available_screen_geometry(widget):
