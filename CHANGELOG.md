@@ -6,6 +6,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Dates are the da
 
 ### Features
 
+- The Qt Open dialog lists files newest-first and has a search box that narrows the list as you type. The native macOS Open dialog is unchanged.
 - The Analysis panel says **No images on this page — nothing to reduce** on a vector or text-only page, and the document summary counts those pages.
 - **View Changelog** is available from the Help menu, showing kroppy's features and fixes by date.
 

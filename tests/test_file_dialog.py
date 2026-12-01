@@ -32,3 +32,92 @@ def test_help_lists_qt_file_dialog():
         env=env, capture_output=True, text=True, check=True)
     assert "--qt-file-dialog" in result.stdout
     assert "KROPPY_QT_FILE_DIALOG" in result.stdout
+
+
+def _wait_for_files(qapp, dlg, expected, timeout=4.0):
+    import time
+    from krop.filedialog import visible_file_names
+    deadline = time.time() + timeout
+    names = []
+    while time.time() < deadline:
+        refresh = getattr(dlg, "_kroppy_refresh_files", None)
+        if refresh:
+            refresh()
+        qapp.processEvents()
+        names = visible_file_names(dlg)
+        if all(name in names for name in expected):
+            return names
+        time.sleep(0.05)
+    return names
+
+
+def test_qt_open_dialog_sorts_newest_and_filters(qapp, tmp_path):
+    """The Qt Open dialog lists newest files first and filters as you type."""
+    import os
+    from krop.filedialog import configure_qt_open_dialog, visible_file_names
+    from krop.qt import QFileDialog, QCheckBox
+
+    folder = tmp_path / "pdfs"
+    folder.mkdir()
+    older = folder / "alpha-old.pdf"
+    newer = folder / "zeta-new.pdf"
+    upper = folder / "MEMO.PDF"
+    notes = folder / "notes.txt"
+    older.write_bytes(b"%PDF-1.1\n%\n")
+    newer.write_bytes(b"%PDF-1.1\n%\n")
+    upper.write_bytes(b"%PDF-1.1\n%\n")
+    notes.write_text("not a pdf")
+    os.utime(older, (1_700_000_000, 1_700_000_000))
+    os.utime(upper, (1_750_000_000, 1_750_000_000))
+    os.utime(newer, (1_800_000_000, 1_800_000_000))
+
+    dlg = QFileDialog(
+        None, "Open PDF", str(folder),
+        "PDF Files (*.pdf *.PDF);;All Files (*)")
+    widgets = configure_qt_open_dialog(
+        dlg, recover_checked=True,
+        recover_text="Show existing crop boxes as editable selections (open at full page size)")
+    dlg.show()
+    qapp.processEvents()
+    names = _wait_for_files(qapp, dlg, ["alpha-old.pdf", "zeta-new.pdf", "MEMO.PDF"])
+    assert "zeta-new.pdf" in names
+    assert "alpha-old.pdf" in names
+    assert "MEMO.PDF" in names
+    assert names.index("zeta-new.pdf") < names.index("MEMO.PDF") < names.index("alpha-old.pdf")
+    # The default PDF filter hides All Files entries.
+    assert "notes.txt" not in names
+
+    filters = " ".join(dlg.nameFilters()) if hasattr(dlg, "nameFilters") else dlg.nameFilter()
+    assert "*.pdf" in filters and "*.PDF" in filters
+    assert "All Files" in filters or "(*)" in filters
+
+    check = widgets["checkbox"]
+    assert isinstance(check, QCheckBox)
+    assert check.isChecked()
+    assert "recover" in check.text().lower() or "crop" in check.text().lower()
+
+    search = widgets["search"]
+    search.setText("zeta")
+    qapp.processEvents()
+    dlg._kroppy_refresh_files()
+    qapp.processEvents()
+    filtered = visible_file_names(dlg)
+    assert "zeta-new.pdf" in filtered
+    assert "alpha-old.pdf" not in filtered
+    assert "MEMO.PDF" not in filtered
+
+    search.setText("MEMO")
+    qapp.processEvents()
+    dlg._kroppy_refresh_files()
+    qapp.processEvents()
+    filtered = visible_file_names(dlg)
+    assert "MEMO.PDF" in filtered
+    assert "zeta-new.pdf" not in filtered
+
+    search.setText("")
+    qapp.processEvents()
+    dlg._kroppy_refresh_files()
+    qapp.processEvents()
+    restored = visible_file_names(dlg)
+    assert "zeta-new.pdf" in restored and "alpha-old.pdf" in restored
+    dlg.close()

@@ -32,7 +32,7 @@ from krop.autotrim import autoTrimMargins
 from krop.copiertrim import copierTrimMargins
 from krop.activitylog import log
 from krop.skipregion import skip_rect, EDGES
-from krop.filedialog import qt_file_dialog_requested, use_native_file_dialog
+from krop.filedialog import configure_qt_open_dialog, qt_file_dialog_requested, use_native_file_dialog
 
 
 class AspectRatioType:
@@ -631,20 +631,19 @@ class MainWindow(QMainWindow):
             if fileName:
                 self.openFile(fileName, self.recoverCrops)
             return
-        # Qt dialog so we can add the "recover crop boxes" checkbox
+        # Qt dialog so we can add the recover-crops checkbox, newest-first
+        # sort, and a search box. The native macOS dialog is left alone.
         dlg = QFileDialog(self, self.tr("Open PDF"), "",
                 self.tr("PDF Files (*.pdf *.PDF);;All Files (*)"))
-        dlg.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
-        check = QCheckBox(self.tr("Show existing crop boxes as editable selections (open at full page size)"), dlg)
-        check.setChecked(self.recoverCrops)
-        lay = dlg.layout()
-        try:
-            lay.addWidget(check, lay.rowCount(), 0, 1, -1)
-        except TypeError:
-            lay.addWidget(check)
+        widgets = configure_qt_open_dialog(
+            dlg,
+            recover_checked=self.recoverCrops,
+            recover_text=self.tr(
+                "Show existing crop boxes as editable selections (open at full page size)"),
+        )
         if not dlg.exec():
             return
+        check = widgets["checkbox"]
         QSettings().setValue("Open/RecoverCrops", "true" if check.isChecked() else "false")
         files = dlg.selectedFiles()
         if files:
