@@ -1429,6 +1429,29 @@ def test_image_row_uses_panel_width_and_wide_popup(window, qapp):
     combo.hidePopup()
 
 
+def test_label_column_stays_resizable_after_header_fit(window, qapp):
+    """Dragging the Label|Target separator must keep the new Label width."""
+    from krop.qt import QHeaderView
+    panel = window.analysisPanel
+    panel.resize(640, 640)
+    panel.show()
+    qapp.processEvents()
+    header = panel.tree.header()
+    try:
+        interactive = QHeaderView.ResizeMode.Interactive
+    except AttributeError:
+        interactive = QHeaderView.Interactive
+    assert header.sectionResizeMode(1) == interactive
+    panel._widen_child_rows()
+    qapp.processEvents()
+    old = panel.tree.columnWidth(1)
+    header.resizeSection(1, old + 40)
+    qapp.processEvents()
+    panel._widen_child_rows()
+    qapp.processEvents()
+    assert panel.tree.columnWidth(1) == old + 40
+
+
 def test_candidate_is_over_skips_tail_on_near_binary_1bpp():
     import numpy as np
     from krop.imagetarget import candidate_is_over, is_near_binary
@@ -1682,9 +1705,7 @@ def test_measure_error_does_not_fail_the_document(window, qapp):
 def test_background_full_page_queues_its_ladder(window, qapp):
     """A full analysis of a page that is not on screen still queues its measurements."""
     panel = window.analysisPanel
-    panel._work_stop.set()
-    panel._wake.set()
-    panel._worker.wait(2000)
+    panel.stop_workers(2000)
     panel.begin(2)
     panel._path = "/tmp/doc.pdf"
     panel._scheduler.set_focus(0)
@@ -1738,9 +1759,7 @@ def test_maybe_final_waits_until_pages_are_complete(window, qapp):
 
 def test_stale_generation_releases_queued_page(window, qapp):
     panel = window.analysisPanel
-    panel._work_stop.set()
-    panel._wake.set()
-    panel._worker.wait(2000)
+    panel.stop_workers(2000)
     panel.begin(1)
     panel._path = "/tmp/doc.pdf"
     key = panel._scheduler.claim_next_page(panel._path, 4.0, panel._ladder_gen)

@@ -1764,18 +1764,24 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "analysisPanel", None)
         if panel is not None:
             panel._ladder_gen = getattr(panel, "_ladder_gen", 0) + 1
-            stop = getattr(panel, "_work_stop", None)
-            wake = getattr(panel, "_wake", None)
-            if stop is not None:
-                stop.set()
-            if wake is not None:
-                wake.set()
-            worker = getattr(panel, "_worker", None)
-            if worker is not None:
+            if hasattr(panel, "stop_workers"):
                 try:
-                    worker.wait(3000)
+                    panel.stop_workers(3000)
                 except Exception:
                     pass
+            else:
+                stop = getattr(panel, "_work_stop", None)
+                wake = getattr(panel, "_wake", None)
+                if stop is not None:
+                    stop.set()
+                if wake is not None:
+                    wake.set()
+                worker = getattr(panel, "_worker", None)
+                if worker is not None:
+                    try:
+                        worker.wait(3000)
+                    except Exception:
+                        pass
         if viewer is not None:
             spinner = getattr(viewer, "_spinner", None)
             if spinner is not None:

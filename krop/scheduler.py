@@ -37,6 +37,7 @@ class Scheduler(object):
         self.queued_pages = set()
         self.prefer_full = set()
         self.in_flight = set()
+        self.running = {}
         self.running_tier = None
         self.running_page = None
         self.p3_running = 0
@@ -54,6 +55,7 @@ class Scheduler(object):
             self.in_flight = set()
             self.urgent = None
             self.idle_at = _now()
+            self.running = {}
             self.running_tier = None
             self.running_page = None
             self.p3_running = 0
@@ -89,6 +91,11 @@ class Scheduler(object):
     def set_background(self, enabled):
         with self._lock:
             self.background = bool(enabled)
+
+    def set_workers(self, n):
+        with self._lock:
+            self.workers = max(1, int(n or 1))
+            self.max_p3 = max(0, self.workers - 1) if self.workers > 1 else 1
 
     def add(self, key, payload):
         with self._lock:
@@ -164,13 +171,14 @@ class Scheduler(object):
         with self._lock:
             best_rank = None
             best_key = None
-            p3_busy = self.p3_running >= self.max_p3 and self.running_tier == P3
             for key, job in self.jobs.items():
                 tier = self._tier_unlocked(job, now)
                 if tier is None:
                     continue
-                if tier == P3 and self.p3_running >= self.max_p3 and self.workers > 1:
-                    continue
+                if tier == P3 and self.workers > 1:
+                    reserve = 1 if self._need_reserve_unlocked(now) else 0
+                    if self.p3_running >= self.workers - reserve:
+                        continue
                 rank = (tier, self._distance(job.get("page")), job.get("_seq", 0))
                 if best_rank is None or rank < best_rank:
                     best_rank = rank
@@ -214,7 +222,7 @@ class Scheduler(object):
             return (focus, "full")
         if any(self._tier_unlocked(job, now) in (P0, P1, P2) for job in self.jobs.values()):
             return None
-        if any(job.get("kind") == "page" and job.get("page") != focus for job in self.jobs.values()):
+        if self._other_page_slots_unlocked(now) <= 0:
             return None
         if not self.background or now - self.idle_at < self.idle_delay:
             return None
@@ -260,9 +268,9 @@ class Scheduler(object):
                 if tier in (P0, P1, P2):
                     return "waiting on p%d %s (tier %s)" % (
                         int(job.get("page") or 0) + 1, job.get("kind"), tier)
-            for job in self.jobs.values():
-                if job.get("kind") == "page" and job.get("page") != focus:
-                    return "waiting on already-queued p%d" % (int(job.get("page") or 0) + 1)
+            if self._other_page_slots_unlocked(now) <= 0:
+                queued = [int(p) + 1 for p in self.queued_pages if p != focus]
+                return "other-page slots full (%s)" % (queued or "busy")
             if not self.background:
                 return "background analysis off"
             remaining = now - self.idle_at
@@ -316,9 +324,38 @@ class Scheduler(object):
             ranked.sort()
             return [item[3] for item in ranked]
 
+    def _other_page_slots_unlocked(self, now):
+        """How many more other-page jobs may be submitted right now."""
+        reserve = 1 if self.workers > 1 and self._need_reserve_unlocked(now) else 0
+        slots = max(1, self.workers - reserve) if self.workers > 1 else 1
+        other = sum(1 for page in self.queued_pages if page != self.focus)
+        return max(0, slots - other)
+
+    def _need_reserve_unlocked(self, now):
+        """Keep one worker free for the page on screen or a P0 choice."""
+        if any(tier == P0 for tier, _page in self.running.values()):
+            focus_busy = any(page == self.focus for _tier, page in self.running.values())
+            if focus_busy or self.scanned.get(self.focus) == "full":
+                if not any(self._tier_unlocked(job, now) == P0 for job in self.jobs.values()):
+                    return False
+        if any(page == self.focus for _tier, page in self.running.values()):
+            if not any(self._tier_unlocked(job, now) in (P0, P1) for job in self.jobs.values()):
+                return False
+        if self.urgent:
+            return True
+        if self.scanned.get(self.focus) != "full":
+            return True
+        for job in self.jobs.values():
+            if self._tier_unlocked(job, now) in (P0, P1):
+                return True
+        return False
+
     def has_priority(self, tier, now=None):
         now = _now() if now is None else now
         with self._lock:
+            for running_tier, _page in self.running.values():
+                if running_tier is not None and running_tier <= tier:
+                    return True
             if self.running_tier is not None and self.running_tier <= tier:
                 return True
             for job in self.jobs.values():
@@ -343,25 +380,36 @@ class Scheduler(object):
             return {
                 "queued": queued,
                 "waiting": waiting,
+                "workers": int(self.workers),
+                "running_count": len(self.running),
                 "running_tier": None if self.running_tier is None else int(self.running_tier),
                 "running_page": None if page is None else int(page) + 1,
             }
 
-    def set_running(self, tier, page):
-        with self._lock:
-            if self.running_tier == P3 and tier != P3:
-                self.p3_running = max(0, self.p3_running - 1)
-            self.running_tier = tier
-            self.running_page = page
-            if tier == P3:
-                self.p3_running += 1
-
-    def clear_running(self):
-        with self._lock:
-            if self.running_tier == P3:
-                self.p3_running = max(0, self.p3_running - 1)
+    def _sync_running_unlocked(self):
+        self.p3_running = sum(1 for tier, _page in self.running.values() if tier == P3)
+        if not self.running:
             self.running_tier = None
             self.running_page = None
+            return
+        tier, page = min(self.running.values(), key=lambda item: (item[0], item[1] if item[1] is not None else 0))
+        self.running_tier = tier
+        self.running_page = page
+
+    def set_running(self, tier, page, token=None):
+        with self._lock:
+            if token is None:
+                token = "_"
+            self.running[token] = (tier, page)
+            self._sync_running_unlocked()
+
+    def clear_running(self, token=None):
+        with self._lock:
+            if token is None:
+                self.running.clear()
+            else:
+                self.running.pop(token, None)
+            self._sync_running_unlocked()
 
     def unscanned_others(self):
         with self._lock:
@@ -387,7 +435,8 @@ class Scheduler(object):
                     states.append("failed")
                 elif index in self.scanned:
                     states.append("done")
-                elif running is not None and int(running) == int(index):
+                elif any(page is not None and int(page) == int(index) for _tier, page in self.running.values()) or (
+                        running is not None and int(running) == int(index)):
                     states.append("analyzing")
                 else:
                     states.append("queued")

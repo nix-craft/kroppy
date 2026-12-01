@@ -43,7 +43,7 @@ _STATUS_COLORS = {
 
 
 
-def _log_job(event, job, elapsed=None, error=None, result=None, note=None):
+def _log_job(event, job, elapsed=None, error=None, result=None, note=None, worker=None):
     """Write one verbose ANALYZE line for a queued or finished job."""
     try:
         from krop.activitylog import is_verbose, log
@@ -54,7 +54,10 @@ def _log_job(event, job, elapsed=None, error=None, result=None, note=None):
     kind = (job or {}).get("kind") or "job"
     page = (job or {}).get("page")
     page_s = "p%d" % (int(page) + 1) if page is not None else "p?"
-    parts = [event, kind, page_s]
+    parts = [event]
+    if worker is not None:
+        parts.append("w%s" % worker)
+    parts.extend([kind, page_s])
     if (job or {}).get("xref") is not None:
         parts.append("xref %s" % job.get("xref"))
     if (job or {}).get("target"):
@@ -243,13 +246,15 @@ class _WorkThread(QThread):
     """One worker. Each pick re-reads which page and which target matter now."""
     done = pyqtSignal(object)
 
-    def __init__(self, scheduler, wake, stop):
+    def __init__(self, scheduler, wake, stop, worker_id=1):
         QThread.__init__(self)
         self.scheduler = scheduler
         self.wake = wake
         self.stop = stop
+        self.worker_id = int(worker_id or 1)
 
     def run(self):
+        token = "w%s" % self.worker_id
         while not self.stop.is_set():
             job = self.scheduler.pop()
             if job is None:
@@ -261,40 +266,45 @@ class _WorkThread(QThread):
                 if self.scheduler.tier(job) is None:
                     self.wake.wait(0.05)
                 continue
-            self.scheduler.set_running(job.get("_tier"), job.get("page"))
+            self.scheduler.set_running(job.get("_tier"), job.get("page"), token=token)
             result = None
             paused = False
             error = None
             started = time.monotonic()
-            _log_job("started", job)
+            _log_job("started", job, worker=self.worker_id)
             try:
                 if job.get("kind") == "page":
-                    from krop.analyze import analyze_page
-                    def pause(job=job):
-                        return self.scheduler.should_pause(job)
-                    result = analyze_page(
-                        job.get("path"), job.get("page"),
-                        threshold=job.get("threshold"), defer_heavy=True,
-                        cheap=bool(job.get("cheap")), pause=pause)
-                    if result is None and error is None:
-                        paused = True
-                        self.scheduler.add(job.get("_key"), job)
+                    workers = int(getattr(self.scheduler, "workers", 1) or 1)
+                    if workers > 1:
+                        from krop.workpool import run_page_job
+                        result = run_page_job(job, workers=workers)
+                    else:
+                        from krop.analyze import analyze_page
+                        def pause(job=job):
+                            return self.scheduler.should_pause(job)
+                        result = analyze_page(
+                            job.get("path"), job.get("page"),
+                            threshold=job.get("threshold"), defer_heavy=True,
+                            cheap=bool(job.get("cheap")), pause=pause)
+                        if result is None and error is None:
+                            paused = True
+                            self.scheduler.add(job.get("_key"), job)
                 else:
                     result = _run_queued(job)
             except Exception as exc:
                 error = exc
                 result = None
             elapsed = time.monotonic() - started
-            self.scheduler.clear_running()
+            self.scheduler.clear_running(token)
             if paused and error is None:
-                _log_job("cancelled", job, elapsed=elapsed, note="preempted")
+                _log_job("cancelled", job, elapsed=elapsed, note="preempted", worker=self.worker_id)
                 self.wake.set()
                 continue
             self.scheduler.note_finished(job.get("_key"))
             if error is not None:
-                _log_job("error", job, elapsed=elapsed, error=error, result=result)
+                _log_job("error", job, elapsed=elapsed, error=error, result=result, worker=self.worker_id)
             else:
-                _log_job("finished", job, elapsed=elapsed, result=result)
+                _log_job("finished", job, elapsed=elapsed, result=result, worker=self.worker_id)
             self.done.emit({
                 "payload": job, "result": result, "error": error, "elapsed": elapsed,
             })
@@ -389,12 +399,14 @@ class AnalysisPanel(QDockWidget):
         self._ladder_seen = set()
         self._urgent = None
         from krop.scheduler import Scheduler
-        self._scheduler = Scheduler()
+        from krop.workpool import default_worker_count
+        self._worker_count = default_worker_count()
+        self._scheduler = Scheduler(workers=self._worker_count)
         self._wake = threading.Event()
         self._work_stop = threading.Event()
-        self._worker = _WorkThread(self._scheduler, self._wake, self._work_stop)
-        self._worker.done.connect(self._on_work)
-        self._worker.start()
+        self._workers = []
+        self._worker = None
+        self._start_workers()
         self._p0_jobs = []
         self._preview_timeout_ms = 15000
         self._preview_timer = QTimer(self)
@@ -468,6 +480,7 @@ class AnalysisPanel(QDockWidget):
         ))
         self.tree.setUniformRowHeights(False)
         self.tree.setColumnWidth(0, 44)
+        self.tree.setColumnWidth(1, 80)
         self.tree.setColumnWidth(2, 72)
         self.tree.setColumnWidth(3, 56)
         self.tree.setColumnWidth(4, 64)
@@ -475,14 +488,11 @@ class AnalysisPanel(QDockWidget):
         self.tree.setColumnWidth(STATUS_COL, 100)
         header = self.tree.header()
         try:
-            stretch = QHeaderView.ResizeMode.Stretch
             interactive = QHeaderView.ResizeMode.Interactive
         except AttributeError:
-            stretch = QHeaderView.Stretch
             interactive = QHeaderView.Interactive
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(1, stretch)
-        for col in (0, 2, 3, 4, 5, STATUS_COL):
+        for col in range(self.tree.columnCount()):
             header.setSectionResizeMode(col, interactive)
         self.tree.viewport().installEventFilter(self)
         self.tree.header().installEventFilter(self)
@@ -515,6 +525,47 @@ class AnalysisPanel(QDockWidget):
         self._wake.set()
         self._submit_available()
         self._refresh_progress()
+
+    def _start_workers(self):
+        from krop.workpool import default_worker_count
+        count = max(1, int(getattr(self, "_worker_count", 0) or default_worker_count()))
+        self._worker_count = count
+        if getattr(self, "_scheduler", None) is not None:
+            self._scheduler.set_workers(count)
+        if getattr(self, "_workers", None) and any(w.isRunning() for w in self._workers):
+            return
+        self._workers = []
+        for index in range(count):
+            worker = _WorkThread(self._scheduler, self._wake, self._work_stop, worker_id=index + 1)
+            worker.done.connect(self._on_work)
+            worker.start()
+            self._workers.append(worker)
+        self._worker = self._workers[0] if self._workers else None
+
+    def stop_workers(self, timeout=2000):
+        """Ask every analysis worker to exit and wait briefly."""
+        if getattr(self, "_work_stop", None) is not None:
+            self._work_stop.set()
+        if getattr(self, "_wake", None) is not None:
+            self._wake.set()
+        seen = []
+        for worker in list(getattr(self, "_workers", None) or []):
+            seen.append(worker)
+            try:
+                worker.wait(timeout)
+            except Exception:
+                pass
+        worker = getattr(self, "_worker", None)
+        if worker is not None and worker not in seen:
+            try:
+                worker.wait(timeout)
+            except Exception:
+                pass
+        try:
+            from krop.workpool import close_pool
+            close_pool()
+        except Exception:
+            pass
 
     def eventFilter(self, obj, event):
         try:
@@ -586,26 +637,41 @@ class AnalysisPanel(QDockWidget):
                 rect = tree.visualItemRect(child)
                 left = rect.x() if rect.isValid() else tree.indentation()
                 width = max(80, view_w - int(left) - 2)
-                host.setFixedWidth(width)
+                if host.width() != width:
+                    host.setFixedWidth(width)
                 hint = host.sizeHint()
                 if hint.height() < 20:
                     hint.setHeight(24)
                 child.setSizeHint(0, hint)
 
     def _fit_columns_to_viewport(self, view_w):
-        """Keep page columns inside the panel so a child row is not beside a scrollbar."""
+        """Keep page columns inside the panel so a child row is not beside a scrollbar.
+
+        Leftover width goes to Status, not Label, so the Label|Target separator
+        stays user-resizable. A recursive fit from the header Resize is ignored.
+        """
         tree = self.tree
         if view_w < 80 or tree.columnCount() < 2:
             return
-        stretch = 1
-        others = [i for i in range(tree.columnCount()) if i != stretch]
-        used = sum(tree.columnWidth(i) for i in others)
-        if used > view_w - 60:
-            scale = (view_w - 60) / float(used)
-            for i in others:
-                tree.setColumnWidth(i, max(32, int(tree.columnWidth(i) * scale)))
+        if getattr(self, "_fitting_columns", False):
+            return
+        self._fitting_columns = True
+        try:
+            stretch = STATUS_COL
+            others = [i for i in range(tree.columnCount()) if i != stretch]
             used = sum(tree.columnWidth(i) for i in others)
-        tree.setColumnWidth(stretch, max(60, int(view_w - used)))
+            if used > view_w - 60:
+                scale = (view_w - 60) / float(used)
+                for i in others:
+                    width = max(32, int(tree.columnWidth(i) * scale))
+                    if tree.columnWidth(i) != width:
+                        tree.setColumnWidth(i, width)
+                used = sum(tree.columnWidth(i) for i in others)
+            leftover = max(60, int(view_w - used))
+            if tree.columnWidth(stretch) != leftover:
+                tree.setColumnWidth(stretch, leftover)
+        finally:
+            self._fitting_columns = False
 
     def set_running(self, name):
         self._path = name
@@ -821,14 +887,19 @@ class AnalysisPanel(QDockWidget):
             return
         if self._scheduler.page_count <= 0:
             return
-        claimed = self._scheduler.claim_next_page(self._path, self.error_threshold(), self._ladder_gen)
-        if claimed:
+        claimed_any = False
+        limit = max(1, int(getattr(self._scheduler, "workers", 1) or 1) * 2)
+        for _ in range(limit):
+            claimed = self._scheduler.claim_next_page(self._path, self.error_threshold(), self._ladder_gen)
+            if not claimed:
+                break
+            claimed_any = True
             job = self._scheduler.jobs.get(claimed) or {}
             _log_job("queued", job or {"kind": "page", "page": claimed[1] if claimed else None,
                                        "cheap": job.get("cheap")})
             self._wake.set()
             self._last_sched_reason = None
-        else:
+        if not claimed_any:
             reason = self._scheduler.explain_next()
             if reason and reason != getattr(self, "_last_sched_reason", None):
                 self._last_sched_reason = reason

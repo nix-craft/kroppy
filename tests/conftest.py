@@ -2,6 +2,8 @@ import os, sys, shutil, tempfile
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Keep panel tests on one worker unless a test overrides the env.
+os.environ.setdefault("KROPPY_WORKERS", "1")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 DATA = os.path.join(os.path.dirname(__file__), "data")

@@ -727,7 +727,17 @@ def _state(window):
                 p0 += 1
         except Exception:
             pass
-    worker = getattr(panel, "_worker", None)
+    workers = list(getattr(panel, "_workers", None) or [])
+    if not workers:
+        worker = getattr(panel, "_worker", None)
+        workers = [worker] if worker is not None else []
+    workers_running = 0
+    for thread in workers:
+        try:
+            if thread is not None and thread.isRunning():
+                workers_running += 1
+        except Exception:
+            pass
     threshold = float(panel.error_threshold())
     size = window.size()
     return {
@@ -746,7 +756,9 @@ def _state(window):
         "scheduler": sched,
         "worker": {
             "analysis_running": bool(job is not None and job.isRunning()),
-            "worker_running": bool(worker is not None and worker.isRunning()),
+            "worker_running": bool(workers_running > 0),
+            "workers_running": workers_running,
+            "worker_count": int(getattr(panel, "_worker_count", len(workers)) or len(workers)),
             "p0_running": p0,
             "running_tier": sched.get("running_tier"),
         },

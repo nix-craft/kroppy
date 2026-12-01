@@ -160,9 +160,7 @@ def test_preview_timeout_clears_the_overlay(window, qapp):
 
 def test_chosen_preview_starts_without_waiting_for_the_ladder(window):
     panel = window.analysisPanel
-    panel._work_stop.set()
-    panel._wake.set()
-    panel._worker.wait(2000)
+    panel.stop_workers(2000)
     started = []
     panel._start_p0 = lambda payload: started.append(payload)
     panel._scheduler.add(("page", 3), {"kind": "page", "page": 3, "cheap": True, "_key": ("page", 3)})

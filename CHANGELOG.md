@@ -4,6 +4,10 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Feature:** Analysis uses one worker per CPU core (override with KROPPY_WORKERS or the Analysis/Workers setting). Page scans run in a process pool; image measurements stay on threads in the app so they share the decoded-image cache and can run jpegtran and jbig2 at the same time. The page on screen still comes first; a core is reserved for it only while it still needs work. The verbose log tags each job with a worker id.
+
+- **Fix:** The Analysis Label column can be resized again by dragging the separator between Label and Target. Leftover panel width now goes to Status, so a header refit no longer snaps Label back.
+
 - **Feature:** Merge identical images now sits directly under Hard Crop on Save in the Basic settings tab, instead of on the toolbar. The saved setting and save-time behavior are unchanged.
 
 - **Fix:** A scanned page's Analysis label and Target stay blank until that page has a full analysis. The cheap first pass no longer shows a color (or other) guess.
