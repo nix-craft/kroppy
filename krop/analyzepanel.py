@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Analysis dock: per-page color and bit-depth recommendations."""
 import threading
+import time
 
 from krop.qt import *
 
@@ -39,6 +40,50 @@ _STATUS_COLORS = {
     "cancelled": "#5F6368",
 }
 
+
+
+
+def _log_job(event, job, elapsed=None, error=None, result=None, note=None):
+    """Write one verbose ANALYZE line for a queued or finished job."""
+    try:
+        from krop.activitylog import is_verbose, log
+    except Exception:
+        return
+    if not is_verbose():
+        return
+    kind = (job or {}).get("kind") or "job"
+    page = (job or {}).get("page")
+    page_s = "p%d" % (int(page) + 1) if page is not None else "p?"
+    parts = [event, kind, page_s]
+    if (job or {}).get("xref") is not None:
+        parts.append("xref %s" % job.get("xref"))
+    if (job or {}).get("target"):
+        parts.append(str(job.get("target")))
+    if (job or {}).get("cheap") is True:
+        parts.append("cheap")
+    elif kind == "page":
+        parts.append("full")
+    if elapsed is not None:
+        parts.append("%.0f ms" % (float(elapsed) * 1000.0))
+    if note:
+        parts.append(str(note))
+    if error is not None:
+        parts.append("error %s" % error)
+    if isinstance(result, dict):
+        if result.get("scan"):
+            parts.append("scan %s" % result.get("scan"))
+        if result.get("est_bytes") is not None or result.get("bytes") is not None:
+            parts.append("bytes %s" % (result.get("est_bytes") or result.get("bytes")))
+        if result.get("error_mae") is not None:
+            parts.append("mae %s" % result.get("error_mae"))
+        if result.get("error_p995") is not None:
+            parts.append("p99.5 %s" % result.get("error_p995"))
+        if result.get("label"):
+            parts.append(str(result.get("label")))
+    try:
+        log("ANALYZE", " ".join(str(p) for p in parts))
+    except Exception:
+        pass
 
 
 def _page_list(pages, fallback):
@@ -213,11 +258,15 @@ class _WorkThread(QThread):
                 continue
             if self.scheduler.should_pause(job):
                 self.scheduler.add(job.get("_key"), job)
+                if self.scheduler.tier(job) is None:
+                    self.wake.wait(0.05)
                 continue
             self.scheduler.set_running(job.get("_tier"), job.get("page"))
             result = None
             paused = False
             error = None
+            started = time.monotonic()
+            _log_job("started", job)
             try:
                 if job.get("kind") == "page":
                     from krop.analyze import analyze_page
@@ -235,11 +284,20 @@ class _WorkThread(QThread):
             except Exception as exc:
                 error = exc
                 result = None
+            elapsed = time.monotonic() - started
             self.scheduler.clear_running()
             if paused and error is None:
+                _log_job("cancelled", job, elapsed=elapsed, note="preempted")
                 self.wake.set()
                 continue
-            self.done.emit({"payload": job, "result": result, "error": error})
+            self.scheduler.note_finished(job.get("_key"))
+            if error is not None:
+                _log_job("error", job, elapsed=elapsed, error=error, result=result)
+            else:
+                _log_job("finished", job, elapsed=elapsed, result=result)
+            self.done.emit({
+                "payload": job, "result": result, "error": error, "elapsed": elapsed,
+            })
             self.wake.set()
 
 
@@ -588,12 +646,13 @@ class AnalysisPanel(QDockWidget):
         self._queue_pending_ladder()
 
     def _queue_pending_ladder(self):
-        pages = []
-        data = self._data or {}
-        if data.get("pages") and not data.get("error"):
-            pages = data.get("pages") or []
-        else:
-            pages = list(getattr(self, "_pages", {}).values())
+        # Prefer live per-page results. A cheap document snapshot in _data
+        # must not hide pending measurements from a later full pass.
+        pages = list(getattr(self, "_pages", {}).values())
+        if not pages:
+            data = self._data or {}
+            if data.get("pages") and not data.get("error"):
+                pages = data.get("pages") or []
         for page in pages:
             if not page:
                 continue
@@ -601,22 +660,34 @@ class AnalysisPanel(QDockWidget):
                 self._queue_ladder(im)
 
     def _queue_ladder(self, im):
-        """Queue the displayed page's extra candidates. Other pages stay cheap."""
+        """Queue pending candidate measurements for this image.
+
+        The page on screen is P1/P2; other pages wait as P3 after a short idle.
+        Skipping non-focus pages left them stuck on 'measuring' with an empty queue.
+        """
         if not im:
             return
         page_index = int(im.get("page") or 1) - 1
-        if page_index != self._scheduler.focus:
-            return
+        queued = 0
         for cand in im.get("candidates") or []:
             if not cand.get("pending"):
                 continue
-            self._scheduler.add(("measure", int(im.get("xref")), str(cand.get("id"))), {
+            if im.get("xref") is None:
+                continue
+            key = ("measure", int(im.get("xref")), str(cand.get("id")))
+            if self._scheduler.has_job(key):
+                continue
+            self._scheduler.add(key, {
                 "kind": "measure", "path": self._path, "xref": int(im.get("xref")),
                 "target": str(cand.get("id")), "page": page_index, "lane": "extra",
                 "share": im.get("share_key") or "", "stored": int(im.get("bytes") or 0),
                 "filt": im.get("filter_name") or "", "gen": self._ladder_gen,
             })
-        self._wake.set()
+            _log_job("queued", {"kind": "measure", "page": page_index,
+                                "xref": im.get("xref"), "target": cand.get("id")})
+            queued += 1
+        if queued:
+            self._wake.set()
 
     def prioritize(self, xref, target_id, token=None):
         """The chosen target is P0 until it is measured and previewed."""
@@ -728,6 +799,23 @@ class AnalysisPanel(QDockWidget):
             self._wake.set()
             time.sleep(0.02)
 
+    def _others_still_working(self):
+        """True if some other page still needs a full scan or measurements."""
+        sched = self._scheduler
+        focus = sched.focus
+        for index in range(sched.page_count):
+            if index == focus:
+                continue
+            mode = sched.scanned.get(index)
+            if mode == "error":
+                continue
+            if mode != "full":
+                return True
+            rec = (self._pages or {}).get(index + 1)
+            if not self._page_is_complete(rec):
+                return True
+        return False
+
     def _submit_available(self):
         if not self._path or getattr(self, "_scheduler", None) is None:
             return
@@ -735,7 +823,21 @@ class AnalysisPanel(QDockWidget):
             return
         claimed = self._scheduler.claim_next_page(self._path, self.error_threshold(), self._ladder_gen)
         if claimed:
+            job = self._scheduler.jobs.get(claimed) or {}
+            _log_job("queued", job or {"kind": "page", "page": claimed[1] if claimed else None,
+                                       "cheap": job.get("cheap")})
             self._wake.set()
+            self._last_sched_reason = None
+        else:
+            reason = self._scheduler.explain_next()
+            if reason and reason != getattr(self, "_last_sched_reason", None):
+                self._last_sched_reason = reason
+                try:
+                    from krop.activitylog import is_verbose, log
+                    if is_verbose():
+                        log("ANALYZE", "scheduler %s" % reason)
+                except Exception:
+                    pass
         self._refresh_progress()
 
     def _refresh_progress(self):
@@ -750,7 +852,7 @@ class AnalysisPanel(QDockWidget):
             other = "off"
         elif self._scheduler.running_tier == 3 and self._scheduler.running_page is not None:
             other = "scanning p%d" % (int(self._scheduler.running_page) + 1)
-        elif self._scheduler.unscanned_others():
+        elif self._others_still_working():
             other = "idle"
         else:
             other = "done"
@@ -774,6 +876,9 @@ class AnalysisPanel(QDockWidget):
             rec = (self._pages or {}).get(index + 1)
             if rec is None:
                 return
+            mode = self._scheduler.scanned.get(index)
+            if mode != "error" and not self._page_is_complete(rec):
+                return
             pages.append(rec)
             images.extend(rec.get("images") or [])
         try:
@@ -785,8 +890,11 @@ class AnalysisPanel(QDockWidget):
         self._data = {"summary": summary, "pages": pages, "images": images}
         self._finalized = True
         self._show_summary(summary)
-        for line in analyze_lines(self._data):
-            log("ANALYZE", line)
+        try:
+            for line in analyze_lines(self._data):
+                log("ANALYZE", line)
+        except Exception:
+            pass
 
     def _show_worker_error(self, exc):
         import traceback
@@ -813,6 +921,13 @@ class AnalysisPanel(QDockWidget):
     def _on_work(self, message):
         payload = message.get("payload") or {}
         if payload.get("gen") not in (None, self._ladder_gen):
+            # A bumped generation must not leave the page stuck in queued_pages.
+            if payload.get("kind") == "page":
+                self._scheduler.note_not_queued(payload.get("page"))
+            self._scheduler.note_finished(payload.get("_key"))
+            _log_job("cancelled", payload, note="stale generation",
+                     elapsed=message.get("elapsed"), error=message.get("error"))
+            self._submit_available()
             return
         kind = payload.get("kind")
         if message.get("error") is not None:
@@ -1161,6 +1276,7 @@ class AnalysisPanel(QDockWidget):
         """Show one pending row per page. Filled in as each page finishes."""
         self._cancelled = False
         self._failed = False
+        self._finalized = False
         self._selecting = True
         self._arrived = 0
         self._total = int(count)
@@ -1737,6 +1853,7 @@ class AnalysisPanel(QDockWidget):
         self._follow_page = page
         if getattr(self, "_scheduler", None) is not None:
             self._scheduler.set_focus(page - 1)
+            self._queue_pending_ladder()
             self._submit_available()
         self._select_followed()
         self.focus_changed.emit(page)

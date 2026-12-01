@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** A full analysis of a page that is not on screen now queues that page's candidate measurements, so pages no longer sit at measuring with an empty work queue. A stale analysis generation also releases the page so it can be tried again. The document summary waits until every page is fully measured. External encoders (jpegtran, jbig2) are stopped if they hang for two minutes.
+
 - **Fix:** After a finished analysis, Trim Margins on all pages (individual selections) no longer overwrites later pages with another page's results. Walking the pages no longer yanks the Analysis focus, and a late cheap first-pass result cannot replace a completed full page.
 
 - **Fix:** A page's Analysis Status stays at first pass or measuring N/M until every image on that page has a full analysis, all candidate targets have been measured, and the smallest safe target (or a pick you made) is selected. Only then does it turn into a green done.

@@ -11,6 +11,7 @@ Pillow 8 and 9.0 are enough (no Image.Dither / Image.Quantize enums).
 import io
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -25,6 +26,58 @@ try:
 except ImportError:  # pragma: no cover
     pikepdf = None
     Name = Array = Dictionary = Stream = None
+
+
+
+DEFAULT_ENCODER_TIMEOUT = 120.0
+
+
+class EncoderTimeout(Exception):
+    """An external encoder (jpegtran, jbig2, ...) ran longer than allowed."""
+
+
+def encoder_timeout():
+    raw = os.environ.get("KROPPY_ENCODER_TIMEOUT")
+    if raw in (None, ""):
+        return DEFAULT_ENCODER_TIMEOUT
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_ENCODER_TIMEOUT
+    if value <= 0:
+        return DEFAULT_ENCODER_TIMEOUT
+    return value
+
+
+def run_encoder(argv, timeout=None, check=False, capture_output=True, **kwargs):
+    """Run an external encoder and kill the process group if it hangs."""
+    if timeout is None:
+        timeout = encoder_timeout()
+    if capture_output:
+        kwargs.setdefault("stdout", subprocess.PIPE)
+        kwargs.setdefault("stderr", subprocess.PIPE)
+    proc = subprocess.Popen(list(argv), start_new_session=True, **kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            stdout, stderr = proc.communicate(timeout=2)
+        except Exception:
+            stdout, stderr = b"", b""
+        raise EncoderTimeout("encoder timed out after %.0fs: %s" % (
+            timeout, argv[0] if argv else "tool"))
+    completed = subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(
+            proc.returncode, list(argv), output=stdout, stderr=stderr)
+    return completed
 
 
 def _scipy_ndimage():
@@ -448,9 +501,11 @@ def jpegtran_grayscale(raw):
         dst = os.path.join(tmp, "out.jpg")
         with open(src, "wb") as fh:
             fh.write(bytes(raw))
-        proc = subprocess.run(
-            [tool, "-grayscale", "-copy", "none", "-outfile", dst, src],
-            check=False, capture_output=True)
+        try:
+            proc = run_encoder(
+                [tool, "-grayscale", "-copy", "none", "-outfile", dst, src])
+        except EncoderTimeout:
+            return None
         if proc.returncode != 0 or not os.path.isfile(dst):
             return None
         with open(dst, "rb") as fh:
@@ -540,7 +595,10 @@ def jbig2_encode_png(png_path):
     tool = shutil.which("jbig2")
     if not tool:
         return None
-    proc = subprocess.run([tool, "-p", png_path], check=False, capture_output=True)
+    try:
+        proc = run_encoder([tool, "-p", png_path])
+    except EncoderTimeout:
+        return None
     if proc.returncode != 0 or not proc.stdout:
         return None
     return proc.stdout
@@ -767,10 +825,13 @@ def jpegtran_crop(payload, width, height, top, left):
         dst = os.path.join(tmp, "d.jpg")
         with open(src, "wb") as fh:
             fh.write(payload)
-        subprocess.run(
-            ["jpegtran", "-copy", "all", "-crop", "%dx%d+%d+%d" % (width, height, left, top),
-             "-outfile", dst, src],
-            check=True, capture_output=True)
+        try:
+            run_encoder(
+                ["jpegtran", "-copy", "all", "-crop", "%dx%d+%d+%d" % (width, height, left, top),
+                 "-outfile", dst, src],
+                check=True)
+        except EncoderTimeout:
+            raise Unsupported("jpegtran timed out")
         out = open(dst, "rb").read()
     finally:
         try:

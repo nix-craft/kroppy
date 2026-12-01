@@ -609,29 +609,27 @@ def _xref_role():
 
 def _analysis_document(panel):
     data = panel._data or {}
-    if data.get("pages") and not data.get("error"):
-        return data
     page_map = getattr(panel, "_pages", None) or {}
-    pages = []
-    images = []
-    for key in sorted(page_map, key=lambda item: int(item)):
-        rec = page_map[key]
-        if not rec:
-            continue
-        pages.append(rec)
-        images.extend(rec.get("images") or [])
-    if not pages:
-        if data.get("error"):
-            return data
-        return None
-    summary = data.get("summary")
-    if summary is None:
+    # Live per-page results win over a cheap document snapshot frozen in _data.
+    if page_map:
+        pages = []
+        images = []
+        for key in sorted(page_map, key=lambda item: int(item)):
+            rec = page_map[key]
+            if not rec:
+                continue
+            pages.append(rec)
+            images.extend(rec.get("images") or [])
+        summary = None
         try:
             from krop.analyze import _document
             summary = _document(pages, images)
         except Exception:
-            summary = None
-    return {"summary": summary, "pages": pages, "images": images}
+            summary = data.get("summary")
+        return {"summary": summary, "pages": pages, "images": images}
+    if data.get("pages") or data.get("error"):
+        return data or None
+    return None
 
 
 def _padding_info(window):
@@ -771,10 +769,20 @@ def _is_idle(window):
     if not _analysis_settled(window):
         return False
     sched = panel._scheduler
-    if sched.running_tier in (0, 1):
+    if sched.running_tier is not None:
         return False
-    if sched.page_count > 0 and sched.has_priority(1):
+    if sched.jobs or sched.queued_pages or sched.in_flight:
         return False
+    if sched.page_count > 0 and sched.next_page_to_submit() is not None:
+        return False
+    if getattr(sched, "background", True) and sched.page_count > 0:
+        pages = getattr(panel, "_pages", None) or {}
+        for index in range(sched.page_count):
+            if sched.scanned.get(index) == "error":
+                continue
+            rec = pages.get(index + 1)
+            if not panel._page_is_complete(rec):
+                return False
     for thread in getattr(panel, "_p0_jobs", []) or []:
         try:
             if thread.isRunning():
@@ -809,7 +817,12 @@ def _analysis_settled(window):
             return True
         return False
     focus = sched.focus
-    return sched.scanned.get(focus) in ("full", "cheap", "error")
+    if sched.scanned.get(focus) == "error":
+        return True
+    rec = (getattr(panel, "_pages", None) or {}).get(int(focus) + 1)
+    if hasattr(panel, "_page_is_complete"):
+        return bool(panel._page_is_complete(rec))
+    return sched.scanned.get(focus) == "full"
 
 
 def _scroll_to(window, xref):

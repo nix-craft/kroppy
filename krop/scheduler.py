@@ -36,6 +36,7 @@ class Scheduler(object):
         self.scanned = {}
         self.queued_pages = set()
         self.prefer_full = set()
+        self.in_flight = set()
         self.running_tier = None
         self.running_page = None
         self.p3_running = 0
@@ -50,6 +51,7 @@ class Scheduler(object):
             self.scanned.clear()
             self.queued_pages.clear()
             self.prefer_full = set()
+            self.in_flight = set()
             self.urgent = None
             self.idle_at = _now()
             self.running_tier = None
@@ -94,6 +96,7 @@ class Scheduler(object):
             item = dict(payload or {})
             item["_seq"] = self._seq
             item["_key"] = key
+            self.in_flight.discard(key)
             self.jobs[key] = item
             if item.get("kind") == "page":
                 self.queued_pages.add(item.get("page"))
@@ -117,6 +120,14 @@ class Scheduler(object):
     def note_not_queued(self, index):
         with self._lock:
             self.queued_pages.discard(int(index))
+
+    def note_finished(self, key):
+        with self._lock:
+            self.in_flight.discard(key)
+
+    def has_job(self, key):
+        with self._lock:
+            return key in self.jobs or key in self.in_flight
 
     def _tier_unlocked(self, job, now):
         kind = job.get("kind")
@@ -168,6 +179,7 @@ class Scheduler(object):
                 return None
             job = self.jobs.pop(best_key)
             job["_tier"] = best_rank[0]
+            self.in_flight.add(best_key)
             return job
 
     def should_pause(self, job, now=None):
@@ -227,6 +239,51 @@ class Scheduler(object):
         now = _now() if now is None else now
         with self._lock:
             return self._next_unlocked(now)
+
+    def explain_next(self, now=None):
+        """Why the next page is (or is not) being scheduled, for verbose logs."""
+        now = _now() if now is None else now
+        with self._lock:
+            spec = self._next_unlocked(now)
+            if spec is not None:
+                index, mode = spec
+                return "schedule p%d %s" % (int(index) + 1, mode)
+            if self.page_count <= 0:
+                return "no pages configured"
+            focus = self.focus
+            if self.scanned.get(focus) != "full" and focus in self.queued_pages:
+                return "focus p%d already queued" % (int(focus) + 1)
+            if self.scanned.get(focus) != "full":
+                return "focus p%d waiting" % (int(focus) + 1)
+            for job in self.jobs.values():
+                tier = self._tier_unlocked(job, now)
+                if tier in (P0, P1, P2):
+                    return "waiting on p%d %s (tier %s)" % (
+                        int(job.get("page") or 0) + 1, job.get("kind"), tier)
+            for job in self.jobs.values():
+                if job.get("kind") == "page" and job.get("page") != focus:
+                    return "waiting on already-queued p%d" % (int(job.get("page") or 0) + 1)
+            if not self.background:
+                return "background analysis off"
+            remaining = now - self.idle_at
+            if remaining < self.idle_delay:
+                return "idle %.1fs more before other pages" % (self.idle_delay - remaining)
+            queued = []
+            cheap = []
+            for index in range(self.page_count):
+                if index == focus:
+                    continue
+                if index in self.queued_pages:
+                    queued.append(index + 1)
+                elif index not in self.scanned:
+                    cheap.append(index + 1)
+                elif self.scanned.get(index) == "cheap":
+                    cheap.append(index + 1)
+            if queued:
+                return "pages already queued: %s" % queued
+            if cheap:
+                return "other pages waiting: %s" % cheap
+            return "all pages submitted"
 
     def claim_next_page(self, path, threshold, gen, now=None):
         """Submit at most one page job. Other pages stay unqueued."""

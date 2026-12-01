@@ -1669,3 +1669,85 @@ def test_measure_error_does_not_fail_the_document(window, qapp):
     })
     qapp.processEvents()
     assert not getattr(panel, "_failed", False)
+
+def test_background_full_page_queues_its_ladder(window, qapp):
+    """A full analysis of a page that is not on screen still queues its measurements."""
+    panel = window.analysisPanel
+    panel._work_stop.set()
+    panel._wake.set()
+    panel._worker.wait(2000)
+    panel.begin(2)
+    panel._path = "/tmp/doc.pdf"
+    panel._scheduler.set_focus(0)
+    panel.add_page({
+        "page": 2, "scan": "full", "label": "GRAY", "target": "1bpp",
+        "images": [{
+            "xref": 39, "page": 2, "target": "keep", "chosen_target": "keep",
+            "recommended_target": "1bpp", "bytes": 1000, "filter_name": "DCT",
+            "candidates": [
+                {"id": "1bpp", "label": "1bpp", "pending": True, "over": False},
+                {"id": "keep", "label": "keep", "over": False},
+            ],
+        }],
+        "image_count": 1, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    assert panel._scheduler.has_job(("measure", 39, "1bpp"))
+    assert panel.page_status_text(2) == "measuring 0/1"
+
+
+def test_maybe_final_waits_until_pages_are_complete(window, qapp):
+    panel = window.analysisPanel
+    panel.begin(1)
+    panel.add_page({
+        "page": 1, "scan": "cheap", "label": "COLOR", "target": "color",
+        "images": [{
+            "xref": 5, "target": "keep", "chosen_target": "keep",
+            "recommended_target": "keep",
+            "candidates": [{"id": "keep", "label": "keep", "over": False}],
+        }],
+        "image_count": 1, "blocker_count": 0, "blockers": [],
+    })
+    panel._scheduler.mark_scanned(0, "cheap")
+    panel._refresh_progress()
+    qapp.processEvents()
+    assert panel._finalized is False
+    panel.add_page({
+        "page": 1, "scan": "full", "label": "COLOR", "target": "color",
+        "images": [{
+            "xref": 5, "target": "keep", "chosen_target": "keep",
+            "recommended_target": "keep",
+            "candidates": [{"id": "keep", "label": "keep", "over": False}],
+        }],
+        "image_count": 1, "blocker_count": 0, "blockers": [],
+    })
+    panel._scheduler.mark_scanned(0, "full")
+    panel._refresh_progress()
+    qapp.processEvents()
+    assert panel._finalized is True
+
+
+def test_stale_generation_releases_queued_page(window, qapp):
+    panel = window.analysisPanel
+    panel._work_stop.set()
+    panel._wake.set()
+    panel._worker.wait(2000)
+    panel.begin(1)
+    panel._path = "/tmp/doc.pdf"
+    key = panel._scheduler.claim_next_page(panel._path, 4.0, panel._ladder_gen)
+    assert key == ("page", 0)
+    assert 0 in panel._scheduler.queued_pages
+    old_gen = panel._ladder_gen
+    panel._ladder_gen += 1
+    panel._on_work({
+        "payload": {
+            "kind": "page", "page": 0, "gen": old_gen, "cheap": False, "_key": key,
+        },
+        "result": {"page": 1, "scan": "full", "images": []},
+        "error": None,
+    })
+    # The stale result must not leave the page stuck; it is re-queued
+    # under the new generation so work can resume.
+    job = panel._scheduler.jobs.get(("page", 0))
+    assert job is not None
+    assert job.get("gen") == panel._ladder_gen

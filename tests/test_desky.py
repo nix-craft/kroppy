@@ -327,6 +327,14 @@ def test_truncated_jpegtran_output_is_skipped(monkeypatch):
         open(dst, "wb").write(truncated)
         return R()
     monkeypatch.setattr("krop.desky.jpegtran_grayscale", jpegtran_grayscale)
-    monkeypatch.setattr("krop.desky.subprocess.run", fake_run)
+    monkeypatch.setattr("krop.desky.run_encoder", fake_run)
     monkeypatch.setattr("krop.desky._jpegtran_tool", lambda: "jpegtran")
     assert jpegtran_grayscale(b"\xff\xd8\xff\xd9") is None
+
+
+def test_run_encoder_times_out():
+    import pytest
+    from krop.desky import EncoderTimeout, run_encoder
+    with pytest.raises(EncoderTimeout):
+        run_encoder(["sleep", "5"], timeout=0.2)
+
