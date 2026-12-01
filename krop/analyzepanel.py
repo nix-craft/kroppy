@@ -1378,9 +1378,16 @@ class AnalysisPanel(QDockWidget):
         if count is None:
             count = len(images)
         row.setText(0, str(page["page"]))
-        row.setText(1, page.get("label") or "")
-        row.setText(2, page.get("target") or "")
-        row.setToolTip(2, _page_target_tip(page))
+        # Cheap first pass only knows the stored colorspace. Leave the page
+        # label and Target blank until a full analysis has actually chosen them.
+        if page.get("scan") == "cheap":
+            row.setText(1, "")
+            row.setText(2, "")
+            row.setToolTip(2, "")
+        else:
+            row.setText(1, page.get("label") or "")
+            row.setText(2, page.get("target") or "")
+            row.setToolTip(2, _page_target_tip(page))
         row.setText(3, str(count))
         row.setText(4, str(page.get("blocker_count") or 0))
         row.setText(5, _size_text(page.get("image_bytes"), page.get("image_est"), page.get("savings_pct")))

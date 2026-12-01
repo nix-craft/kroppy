@@ -1294,7 +1294,8 @@ def test_page_row_status_updates_live(window, qapp):
     panel._refresh_page_status()
     qapp.processEvents()
     assert panel.page_status_text(1) == STATUS_FIRST_PASS
-    assert "COLOR" in panel.tree.topLevelItem(0).text(1)
+    assert panel.tree.topLevelItem(0).text(1) == ""
+    assert panel.tree.topLevelItem(0).text(2) == ""
 
     panel.add_page({
         "page": 1, "label": "GRAY", "target": "gray-8", "scan": "full", "images": [
@@ -1309,6 +1310,8 @@ def test_page_row_status_updates_live(window, qapp):
     })
     qapp.processEvents()
     assert panel.page_status_text(1) == "measuring 1/2"
+    assert "GRAY" in panel.tree.topLevelItem(0).text(1)
+    assert panel.tree.topLevelItem(0).text(2) == "gray-8"
 
     panel.add_page({
         "page": 1, "label": "GRAY", "target": "gray-8", "scan": "full", "images": [
@@ -1600,7 +1603,10 @@ def test_combo_follows_recommended_after_full_analysis(window, qapp):
     assert "Recommended" in header
     assert "keep" in header.lower()
     assert "orange" in header.lower()
-    assert "page as a whole" in (row.toolTip(2) or "").lower() or "color" in (row.toolTip(2) or "").lower()
+    # Cheap first pass leaves the page Target/label blank.
+    assert row.text(1) == ""
+    assert row.text(2) == ""
+    assert row.toolTip(2) == ""
 
     full_cands = [
         {"id": "1bpp", "label": "1ch 1bpp", "over": False, "error_mae": 1.5,
@@ -1621,6 +1627,9 @@ def test_combo_follows_recommended_after_full_analysis(window, qapp):
     combo = panel.target_combo(child)
     assert combo is not None
     assert combo.currentData() == "1bpp"
+    assert "GRAY" in row.text(1)
+    assert row.text(2) == "gray-8"
+    assert "page as a whole" in (row.toolTip(2) or "").lower() or "gray" in (row.toolTip(2) or "").lower()
     # Item tooltips mention Save / size / error.
     keep_i = combo.findData("keep")
     one_i = combo.findData("1bpp")
@@ -1751,3 +1760,34 @@ def test_stale_generation_releases_queued_page(window, qapp):
     job = panel._scheduler.jobs.get(("page", 0))
     assert job is not None
     assert job.get("gen") == panel._ladder_gen
+
+def test_cheap_page_label_is_blank_until_full(window, qapp):
+    panel = window.analysisPanel
+    panel.begin(1)
+    qapp.processEvents()
+    panel.add_page({
+        "page": 1, "scan": "cheap", "label": "COLOR", "target": "color",
+        "images": [{
+            "xref": 5, "detail": "xref 5", "target": "keep", "chosen_target": "keep",
+            "recommended_target": "keep",
+            "candidates": [{"id": "keep", "label": "keep", "over": False}],
+        }],
+        "image_count": 1, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    row = panel.tree.topLevelItem(0)
+    assert row.text(1) == ""
+    assert row.text(2) == ""
+    panel.add_page({
+        "page": 1, "scan": "full", "label": "COLOR", "target": "color",
+        "images": [{
+            "xref": 5, "detail": "xref 5", "target": "keep", "chosen_target": "keep",
+            "recommended_target": "keep",
+            "candidates": [{"id": "keep", "label": "keep", "over": False}],
+        }],
+        "image_count": 1, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    assert row.text(1) == "COLOR"
+    assert row.text(2) == "color"
+
