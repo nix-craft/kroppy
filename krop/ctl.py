@@ -22,6 +22,7 @@ _USAGE = {
     "scroll_to_image": ["xref"],
     "select_image": ["page", "xref"],
     "set_target": ["xref", "target"],
+    "set_document_target": ["target"],
     "set_option": ["name", "value"],
     "set_padding": ["value"],
     "set_maintain_orientation": ["value"],

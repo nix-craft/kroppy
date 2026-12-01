@@ -313,6 +313,10 @@ class AnalysisPanel(QDockWidget):
         self._path = None
         self._data = None
         self._choices = {}
+        self._document_target = "recommended"
+        self._bulk_active = False
+        self._bulk_status = ""
+        self._manual_xrefs = set()
         self._encoded = {}
         self._tokens = {}
         self._encode_jobs = []
@@ -374,6 +378,20 @@ class AnalysisPanel(QDockWidget):
         threshold_row.addWidget(self.previewBox)
         threshold_row.addStretch(1)
         layout.addLayout(threshold_row)
+        doc_row = QHBoxLayout()
+        doc_row.addWidget(QLabel("Target for all images"))
+        self.documentTarget = QComboBox()
+        self.documentTarget.setObjectName("analysisDocumentTarget")
+        self.documentTarget.setToolTip(
+            "Apply one storage target to every image in the document. "
+            "A target that is over the error limit or unavailable for an "
+            "image falls back to that image's recommended target. You can "
+            "still change individual images afterward. Recommended (per image) "
+            "picks the smallest safe target for each image.")
+        self._fill_document_target()
+        self.documentTarget.currentIndexChanged.connect(self._on_document_target)
+        doc_row.addWidget(self.documentTarget, 1)
+        layout.addLayout(doc_row)
         self.tree = QTreeWidget()
         self.tree.setObjectName("analysisTree")
         self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size", "Status"])
@@ -521,6 +539,10 @@ class AnalysisPanel(QDockWidget):
         self._path = name
         self._data = None
         self._pages = {}
+        self._manual_xrefs = set()
+        self._bulk_active = False
+        self._bulk_status = ""
+        self._reset_document_target_combo()
         self._ladder_gen = getattr(self, "_ladder_gen", 0) + 1
         self._ladder_queue = []
         self._ladder_seen = set()
@@ -988,6 +1010,8 @@ class AnalysisPanel(QDockWidget):
                 if cand.get("id") == target:
                     cand.update(fields)
                     cand["pending"] = False
+        if xref is not None:
+            self._reconcile_document_target(xref)
         chosen = self._choices.get(share) or self._choices.get(str(xref))
         if chosen == target:
             from krop.analyze import apply_chosen_target
@@ -1098,6 +1122,9 @@ class AnalysisPanel(QDockWidget):
                 text += " %d page(s) with no images: %s." % (empty, listed)
             else:
                 text += " %d page(s) with no images." % empty
+        extra = getattr(self, "_bulk_status", "") or ""
+        if extra:
+            text += " " + extra
         self.summary.setText(text)
 
     def error_threshold(self):
@@ -1199,7 +1226,10 @@ class AnalysisPanel(QDockWidget):
         self.preview_changed.emit()
         for im in page.get("images") or []:
             self._queue_ladder(im)
+            if im.get("xref") is not None:
+                self._reconcile_document_target(im.get("xref"))
         self._refresh_progress()
+        self._update_bulk_status()
 
     def _fill_row(self, row, page):
         images = page.get("images") or []
@@ -1284,7 +1314,183 @@ class AnalysisPanel(QDockWidget):
         self.tree.setCurrentItem(item)
         self._choose(xref, share, str(target))
 
-    def _choose(self, xref, share, target_id):
+    def _fill_document_target(self):
+        from krop.imagetarget import document_target_ids, document_target_label
+        box = getattr(self, "documentTarget", None)
+        if box is None:
+            return
+        box.blockSignals(True)
+        box.clear()
+        current = getattr(self, "_document_target", "recommended") or "recommended"
+        for tid in document_target_ids():
+            box.addItem(document_target_label(tid), tid)
+        index = box.findData(current)
+        box.setCurrentIndex(index if index >= 0 else 0)
+        box.blockSignals(False)
+
+    def _reset_document_target_combo(self):
+        self._document_target = "recommended"
+        box = getattr(self, "documentTarget", None)
+        if box is None:
+            return
+        box.blockSignals(True)
+        index = box.findData("recommended")
+        if index >= 0:
+            box.setCurrentIndex(index)
+        box.blockSignals(False)
+
+    def _on_document_target(self, index):
+        if self._selecting:
+            return
+        box = self.documentTarget
+        tid = box.itemData(index)
+        if not tid:
+            return
+        self.apply_document_target(str(tid))
+
+    def document_target(self):
+        return getattr(self, "_document_target", "recommended") or "recommended"
+
+    def apply_document_target(self, target_id):
+        """Queue a document-wide target. Encoding stays on the scheduler."""
+        from krop.imagetarget import document_target_label
+        tid = str(target_id or "recommended")
+        self._document_target = tid
+        self._bulk_active = True
+        self._manual_xrefs = set()
+        box = getattr(self, "documentTarget", None)
+        if box is not None and box.currentData() != tid:
+            box.blockSignals(True)
+            index = box.findData(tid)
+            if index >= 0:
+                box.setCurrentIndex(index)
+            box.blockSignals(False)
+        label = document_target_label(tid)
+        applied = 0
+        fallback = 0
+        pending = 0
+        first = True
+        for im in self._iter_images():
+            xref = im.get("xref")
+            if xref is None:
+                continue
+            want, used_fallback, ready = self._resolve_document_target(im)
+            if not ready:
+                pending += 1
+                continue
+            current = (self._choices.get(str(im.get("share_key") or ""))
+                       or self._choices.get(str(xref))
+                       or im.get("chosen_target") or im.get("target"))
+            if want and want != current:
+                self._choose(xref, im.get("share_key") or "", want,
+                             source="document", emit=first)
+                first = False
+            applied += 1
+            if used_fallback:
+                fallback += 1
+        if not first:
+            self.preview_changed.emit()
+        self._update_bulk_status(applied=applied, fallback=fallback,
+                                 pending=pending, label=label)
+        return {"target": tid, "applied": applied, "fallback": fallback, "pending": pending}
+
+    def _iter_images(self):
+        seen = set()
+        for page in self._holder().get("pages") or []:
+            if not page:
+                continue
+            for im in page.get("images") or []:
+                xref = im.get("xref")
+                if xref in seen:
+                    continue
+                seen.add(xref)
+                yield im
+
+    def _resolve_document_target(self, im):
+        """Return (target_id, used_fallback, ready)."""
+        tid = self.document_target()
+        rec = im.get("recommended_target") or im.get("target") or "keep"
+        if tid in ("recommended", None, ""):
+            if im.get("recommended_target") or im.get("target"):
+                return rec, False, True
+            return None, False, False
+        cands = {c.get("id"): c for c in im.get("candidates") or []}
+        cand = cands.get(tid)
+        if cand is None:
+            if not im.get("candidates") and not im.get("error"):
+                return None, False, False
+            return rec, True, True
+        if cand.get("pending"):
+            return tid, False, True
+        if cand.get("over") or cand.get("refused"):
+            return rec, True, True
+        return tid, False, True
+
+    def _reconcile_document_target(self, xref):
+        if not getattr(self, "_bulk_active", False):
+            return
+        try:
+            xref = int(xref)
+        except (TypeError, ValueError):
+            return
+        if xref in getattr(self, "_manual_xrefs", set()):
+            return
+        im = self._find_image(xref)
+        if im is None:
+            return
+        want, _used, ready = self._resolve_document_target(im)
+        if not ready or not want:
+            return
+        current = (self._choices.get(str(im.get("share_key") or ""))
+                   or self._choices.get(str(xref))
+                   or im.get("chosen_target") or im.get("target"))
+        if want != current:
+            self._choose(xref, im.get("share_key") or "", want, source="document")
+
+    def _update_bulk_status(self, applied=None, fallback=None, pending=None, label=None):
+        if not getattr(self, "_bulk_active", False):
+            self._bulk_status = ""
+            return
+        from krop.imagetarget import document_target_label
+        label = label or document_target_label(self.document_target())
+        if applied is None or fallback is None or pending is None:
+            applied = fallback = pending = 0
+            for im in self._iter_images():
+                _want, used_fallback, ready = self._resolve_document_target(im)
+                if not ready:
+                    pending += 1
+                else:
+                    applied += 1
+                    if used_fallback:
+                        fallback += 1
+        if pending:
+            self._bulk_status = "Applying %s to all images… %d still being measured." % (label, pending)
+        elif fallback:
+            self._bulk_status = (
+                "Applied %s to %d image(s); %d used a recommended target instead "
+                "(over the error limit or unavailable)."
+                % (label, applied, fallback))
+        elif self.document_target() == "recommended":
+            self._bulk_status = "Using the recommended target for each image."
+        else:
+            self._bulk_status = "Applied %s to %d image(s)." % (label, applied)
+        data = self._holder()
+        summary = data.get("summary") if data else None
+        if summary:
+            self._show_summary(summary)
+        elif self._bulk_status:
+            current = self.summary.text() or ""
+            # Keep a short progress line visible even before the document summary exists.
+            if "Applying " in current or "Applied " in current or current.endswith("…") or current.endswith("..."):
+                pass
+            self.summary.setText((current.split(" Applying ")[0].split(" Applied ")[0].strip() + " " + self._bulk_status).strip())
+
+    def _choose(self, xref, share, target_id, source="user", emit=True):
+        if source == "user" and xref is not None:
+            try:
+                self._manual_xrefs.add(int(xref))
+            except (TypeError, ValueError):
+                pass
         key = share or str(xref)
         token = self._tokens.get(key, 0) + 1
         self._tokens[key] = token
@@ -1295,7 +1501,8 @@ class AnalysisPanel(QDockWidget):
         else:
             self._urgent = (int(xref), str(target_id), token)
             self.prioritize(xref, target_id, token)
-        self.preview_changed.emit()
+        if emit:
+            self.preview_changed.emit()
         cached = self._encoded.get((key, target_id))
         cand = self._candidate(xref, target_id)
         if target_id == "keep" or cached or (cand and cand.get("est_bytes") is not None and not cand.get("pending")):

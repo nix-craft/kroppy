@@ -41,6 +41,25 @@ def _limit(threshold):
     return threshold, max(16.0, threshold * 4.0)
 
 
+def document_target_ids():
+    """Stable list for the document-wide Analysis target picker."""
+    return (
+        "recommended", "keep", "jbig2", "1bpp",
+        "gray-2", "gray-4", "gray-8",
+        "indexed-16", "indexed-32", "indexed-64", "indexed-256",
+        "jpeg-45", "jpeg-85",
+    )
+
+
+def document_target_label(target_id):
+    tid = str(target_id or "recommended")
+    if tid == "recommended":
+        return "Recommended (per image)"
+    if tid == "keep":
+        return "keep original"
+    return notation(tid)
+
+
 def _sample(arr, limit=_SAMPLE_PIXELS):
     n = arr.shape[0] * arr.shape[1]
     if n <= limit:

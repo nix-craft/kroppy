@@ -40,6 +40,8 @@ def test_target_names_and_cli_args():
     assert normalize_target("jpeg85") == "jpeg-85"
     assert normalize_target("gray2") == "gray-2"
     assert normalize_target("keep") == "keep"
+    assert normalize_target("recommended") == "recommended"
+    assert build_args("set_document_target", ["jbig2"]) == {"target": "jbig2"}
     assert build_args("set_target", ["59", "indexed16"]) == {"xref": 59, "target": "indexed16"}
     assert build_args("export_image", ["59", "preview_display", "/tmp/p.png"]) == {
         "xref": 59, "which": "preview_display", "path": "/tmp/p.png",

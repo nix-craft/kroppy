@@ -102,7 +102,7 @@ def normalize_target(value):
     """Accept indexed16 as well as indexed-16. Unknown text is left as given."""
     text = str(value or "").strip()
     low = text.lower()
-    if low in ("keep", "1bpp", "jbig2", "rgb-24"):
+    if low in ("keep", "1bpp", "jbig2", "rgb-24", "recommended"):
         return low
     if low == "rgb24":
         return "rgb-24"
@@ -404,6 +404,16 @@ class ControlServer(object):
         share = str(im.get("share_key") or "")
         panel._choose(xref, share, target)
         return {"xref": xref, "target": target, "page": page}
+
+    def _cmd_set_document_target(self, args, sock, req_id):
+        target = normalize_target(args.get("target"))
+        if not target:
+            raise ControlError("set_document_target requires target")
+        panel = self.window.analysisPanel
+        _show_analysis(self.window)
+        result = panel.apply_document_target(target)
+        result["target"] = target
+        return result
 
     def _cmd_set_option(self, args, sock, req_id):
         name = str(args.get("name") or "").strip().lower().replace("-", "_")
@@ -747,6 +757,7 @@ def _state(window):
             "percentile_limit": max(16.0, threshold * 4.0),
             "preview": bool(panel.preview_enabled()),
             "analyze_other_pages": bool(panel.backgroundBox.isChecked()),
+            "document_target": panel.document_target() if hasattr(panel, "document_target") else "recommended",
         },
         "padding": _padding_info(window),
         "maintain_orientation": bool(

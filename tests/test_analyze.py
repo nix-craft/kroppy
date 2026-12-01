@@ -1389,3 +1389,87 @@ def test_image_row_uses_panel_width_and_wide_popup(window, qapp):
     assert view.minimumWidth() >= longest
     assert view.minimumWidth() >= view_w - 8
     combo.hidePopup()
+
+
+def test_document_target_applies_and_falls_back(window, tmp_path, qapp):
+    import numpy as np
+    doc = pymupdf.open()
+    # Page 1: color, 1bpp is unsafe.
+    color = np.zeros((48, 48, 3), np.uint8)
+    color[:24, :, 0] = 220
+    color[:24, :, 1] = 30
+    color[:24, :, 2] = 25
+    color[24:, :, 0] = 20
+    color[24:, :, 1] = 160
+    color[24:, :, 2] = 200
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, 48, 48, color.tobytes(), False)
+    page.insert_image(pymupdf.Rect(72, 72, 220, 220), pixmap=pix)
+    # Page 2: exact black and white, 1bpp is safe.
+    bw = np.zeros((48, 48), np.uint8)
+    bw[:, 24:] = 255
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, 48, 48, bw.tobytes(), False)
+    page.insert_image(pymupdf.Rect(72, 72, 220, 220), pixmap=pix)
+    src = str(tmp_path / "bulk-target.pdf")
+    _save(doc, src)
+    w = window
+    w.show()
+    qapp.processEvents()
+    w.actionAnalysis.setChecked(True)
+    w.openFile(src, False)
+    deadline = time.time() + 20
+    panel = w.analysisPanel
+    while time.time() < deadline:
+        qapp.processEvents()
+        pages = (panel._holder() or {}).get("pages") or []
+        ready = [p for p in pages if p and p.get("images")]
+        if len(ready) >= 2 and all(
+                im.get("candidates") and im.get("recommended_target")
+                for p in ready for im in p["images"]):
+            # Wait until 1bpp has a measured error (not merely pending).
+            ones = []
+            for p in ready:
+                for im in p["images"]:
+                    cand = next((c for c in im["candidates"] if c["id"] in ("1bpp", "jbig2")), None)
+                    if cand and cand.get("error_mae") is not None and not cand.get("pending"):
+                        ones.append(cand)
+            if len(ones) >= 2:
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("analysis did not finish both pages")
+    combo = panel.documentTarget
+    assert combo is not None
+    labels = [combo.itemText(i) for i in range(combo.count())]
+    assert "Recommended (per image)" in labels
+    assert any("JBIG2" in text for text in labels)
+    color_im = panel._holder()["pages"][0]["images"][0]
+    bw_im = panel._holder()["pages"][1]["images"][0]
+    color_rec = color_im["recommended_target"]
+    assert color_rec not in ("1bpp", "jbig2")
+    result = panel.apply_document_target("1bpp")
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        qapp.processEvents()
+        color_im = panel._find_image(color_im["xref"])
+        bw_im = panel._find_image(bw_im["xref"])
+        if (color_im.get("chosen_target") == color_rec
+                and bw_im.get("chosen_target") in ("1bpp", "jbig2")):
+            break
+        time.sleep(0.05)
+    color_im = panel._find_image(color_im["xref"])
+    bw_im = panel._find_image(bw_im["xref"])
+    assert color_im["chosen_target"] == color_rec
+    assert bw_im["chosen_target"] in ("1bpp", "jbig2")
+    assert result["fallback"] >= 1
+    assert "recommended" in (panel._bulk_status or "").lower() or result["fallback"] >= 1
+    # Individual images can still be changed afterward.
+    panel._choose(color_im["xref"], color_im.get("share_key") or "", "keep")
+    qapp.processEvents()
+    assert panel._find_image(color_im["xref"])["chosen_target"] == "keep"
+    # Recommended restores per-image recommendations.
+    panel.apply_document_target("recommended")
+    qapp.processEvents()
+    assert panel._find_image(color_im["xref"])["chosen_target"] == color_rec
+    assert panel.document_target() == "recommended"
