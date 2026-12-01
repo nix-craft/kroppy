@@ -1261,6 +1261,7 @@ def test_page_row_status_updates_live(window, qapp):
         STATUS_CANCELLED,
         STATUS_DONE,
         STATUS_FAILED,
+        STATUS_FIRST_PASS,
         STATUS_QUEUED,
     )
     from krop.analyze import NO_IMAGES_NOTE as NOTE
@@ -1282,13 +1283,46 @@ def test_page_row_status_updates_live(window, qapp):
     assert panel.page_status_text(3) == STATUS_QUEUED
 
     panel.add_page({
-        "page": 1, "label": "COLOR", "target": "color", "images": [
-            {"xref": 5, "detail": "xref 5 1ch", "target": "keep", "target_text": "keep"},
+        "page": 1, "label": "COLOR", "target": "color", "scan": "cheap", "images": [
+            {"xref": 5, "detail": "xref 5 1ch", "target": "keep", "chosen_target": "keep",
+             "recommended_target": "keep", "target_text": "keep",
+             "candidates": [{"id": "keep", "label": "keep", "over": False}]},
+        ], "image_count": 1, "blocker_count": 0,
+    })
+    panel._scheduler.mark_scanned(0, "cheap")
+    panel._scheduler.clear_running()
+    panel._refresh_page_status()
+    qapp.processEvents()
+    assert panel.page_status_text(1) == STATUS_FIRST_PASS
+    assert "COLOR" in panel.tree.topLevelItem(0).text(1)
+
+    panel.add_page({
+        "page": 1, "label": "GRAY", "target": "gray-8", "scan": "full", "images": [
+            {"xref": 5, "detail": "xref 5 1ch", "target": "keep", "chosen_target": "keep",
+             "recommended_target": "1bpp", "target_text": "keep",
+             "candidates": [
+                 {"id": "1bpp", "label": "1bpp", "over": False, "pending": True},
+                 {"id": "gray-8", "label": "gray-8", "over": False, "pending": False, "est_bytes": 800},
+                 {"id": "keep", "label": "keep", "over": False},
+             ]},
+        ], "image_count": 1, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    assert panel.page_status_text(1) == "measuring 1/2"
+
+    panel.add_page({
+        "page": 1, "label": "GRAY", "target": "gray-8", "scan": "full", "images": [
+            {"xref": 5, "detail": "xref 5 1ch", "target": "1bpp", "chosen_target": "1bpp",
+             "recommended_target": "1bpp", "target_text": "1bpp",
+             "candidates": [
+                 {"id": "1bpp", "label": "1bpp", "over": False, "pending": False, "est_bytes": 400},
+                 {"id": "gray-8", "label": "gray-8", "over": False, "pending": False, "est_bytes": 800},
+                 {"id": "keep", "label": "keep", "over": False},
+             ]},
         ], "image_count": 1, "blocker_count": 0,
     })
     qapp.processEvents()
     assert panel.page_status_text(1) == STATUS_DONE
-    assert "COLOR" in panel.tree.topLevelItem(0).text(1)
 
     panel.add_page({
         "page": 2, "label": "BW", "target": "bw-1", "images": [],

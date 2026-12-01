@@ -16,12 +16,15 @@ _PAGES = _XREF + 1
 STATUS_COL = 6
 STATUS_QUEUED = "… queued"
 STATUS_ANALYZING = "⏳ analyzing"
+STATUS_FIRST_PASS = "first pass"
 STATUS_DONE = "✓ done"
 STATUS_FAILED = "⚠ failed"
 STATUS_CANCELLED = "cancelled"
 _STATUS_LABELS = {
     "queued": STATUS_QUEUED,
     "analyzing": STATUS_ANALYZING,
+    "first_pass": STATUS_FIRST_PASS,
+    "measuring": "measuring",
     "done": STATUS_DONE,
     "failed": STATUS_FAILED,
     "cancelled": STATUS_CANCELLED,
@@ -29,6 +32,8 @@ _STATUS_LABELS = {
 _STATUS_COLORS = {
     "queued": "#5F6368",
     "analyzing": "#0B57D0",
+    "first_pass": "#0B57D0",
+    "measuring": "#0B57D0",
     "done": "#1B7F3A",
     "failed": "#B3261E",
     "cancelled": "#5F6368",
@@ -435,7 +440,7 @@ class AnalysisPanel(QDockWidget):
         self.tree.itemSelectionChanged.connect(self._on_selection_changed)
         self.tree.itemExpanded.connect(self._on_page_expanded)
         layout.addWidget(self.tree)
-        self.legend = QLabel("… queued, ⏳ analyzing, ✓ done, ⚠ failed; orange = error over limit; measuring… = size still being computed")
+        self.legend = QLabel("… queued, ⏳ analyzing, first pass, measuring N/M, ✓ done, ⚠ failed; orange = error over limit; measuring… = a target size still being computed")
         self.legend.setObjectName("analysisLegend")
         self.legend.setWordWrap(True)
         layout.addWidget(self.legend)
@@ -1285,7 +1290,8 @@ class AnalysisPanel(QDockWidget):
             child.setData(0, _USER, page["page"])
             row.addChild(child)
             self._host_child_row(child, note)
-        self._set_page_status(row, "done")
+        # Status is filled in by _refresh_page_status once we know whether
+        # this was only a cheap first pass or a finished full analysis.
 
     def _install_combo(self, child, im):
         combo = TargetCombo(self)
@@ -1667,6 +1673,7 @@ class AnalysisPanel(QDockWidget):
                 self._show_summary(summary)
         finally:
             self._selecting = False
+        self._refresh_page_status()
 
     def _refresh_image_texts(self, row, im):
         for i in range(row.childCount()):
@@ -1740,10 +1747,43 @@ class AnalysisPanel(QDockWidget):
             return ""
         return row.text(STATUS_COL)
 
+    def _measure_counts(self, rec):
+        """Measured vs total candidates that still need a size/error reading."""
+        done = 0
+        total = 0
+        for im in (rec or {}).get("images") or []:
+            for cand in im.get("candidates") or []:
+                if cand.get("id") == "keep":
+                    continue
+                total += 1
+                if not cand.get("pending"):
+                    done += 1
+        return done, total
+
+    def _page_is_complete(self, rec):
+        """True only after a full analysis, every candidate measured, and a target chosen."""
+        if not rec:
+            return False
+        images = rec.get("images") or []
+        if not images:
+            return True
+        if rec.get("scan") != "full":
+            return False
+        for im in images:
+            cands = im.get("candidates") or []
+            if any(c.get("pending") for c in cands):
+                return False
+            chosen = im.get("chosen_target") or im.get("target")
+            intended = self._intended_choice(im)
+            if intended:
+                if chosen != intended:
+                    return False
+            elif not chosen:
+                return False
+        return True
+
     def _status_for_page(self, page):
         rec = (self._pages or {}).get(int(page))
-        if rec is not None:
-            return "done"
         sched = getattr(self, "_scheduler", None)
         state = None
         if sched is not None and sched.page_count > 0:
@@ -1752,17 +1792,31 @@ class AnalysisPanel(QDockWidget):
             if 0 <= index < len(states):
                 state = states[index]
         if state == "failed":
-            return "failed"
-        if state == "done":
-            return "done"
-        if state == "analyzing":
-            return "analyzing"
+            return "failed", None
+        if self._page_is_complete(rec):
+            return "done", None
         if getattr(self, "_cancelled", False) or getattr(self, "_failed", False):
-            return "cancelled"
-        return "queued"
+            return "cancelled", None
+        if rec and rec.get("scan") == "full":
+            measured, total = self._measure_counts(rec)
+            if total and measured < total:
+                return "measuring", "measuring %d/%d" % (measured, total)
+            return "analyzing", None
+        if state == "analyzing":
+            return "analyzing", None
+        if rec and rec.get("scan") == "cheap":
+            return "first_pass", STATUS_FIRST_PASS
+        if rec and rec.get("images"):
+            measured, total = self._measure_counts(rec)
+            if total and measured < total:
+                return "measuring", "measuring %d/%d" % (measured, total)
+            return "analyzing", None
+        if rec:
+            return "done", None
+        return "queued", None
 
-    def _set_page_status(self, row, state):
-        label = _STATUS_LABELS.get(state, STATUS_QUEUED)
+    def _set_page_status(self, row, state, text=None):
+        label = text or _STATUS_LABELS.get(state, STATUS_QUEUED)
         row.setText(STATUS_COL, label)
         try:
             role = Qt.ItemDataRole.ForegroundRole
@@ -1779,7 +1833,8 @@ class AnalysisPanel(QDockWidget):
             page = self._page_of(row)
             if not page:
                 continue
-            self._set_page_status(row, self._status_for_page(page))
+            state, text = self._status_for_page(page)
+            self._set_page_status(row, state, text)
 
     def _row_for_page(self, page):
         for i in range(self.tree.topLevelItemCount()):
