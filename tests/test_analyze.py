@@ -663,7 +663,7 @@ def test_target_combo_updates_row(window, tmp_path, qapp):
             break
         time.sleep(0.05)
     child = w.analysisPanel.tree.topLevelItem(0).child(0)
-    combo = w.analysisPanel.tree.itemWidget(child, 2)
+    combo = w.analysisPanel.target_combo(child)
     assert combo is not None
     labels = [combo.itemText(i) for i in range(combo.count())]
     assert any("1ch 1bpp" in text and "over limit" in text for text in labels)
@@ -753,7 +753,7 @@ def test_combo_pending_label_updates_while_popup_is_open(window, qapp):
     panel.add_page(page)
     qapp.processEvents()
     child = panel.tree.topLevelItem(0).child(0)
-    combo = panel.tree.itemWidget(child, 2)
+    combo = panel.target_combo(child)
     jpeg = combo.findData("jpeg-45")
     one = combo.findData("1bpp")
     keep = combo.findData("keep")
@@ -789,7 +789,7 @@ def test_combo_pending_label_updates_while_popup_is_open(window, qapp):
     # Rebuilding the row uses the filled candidate, not the old ellipsis.
     panel._fill_row(panel.tree.topLevelItem(0), page)
     qapp.processEvents()
-    combo = panel.tree.itemWidget(panel.tree.topLevelItem(0).child(0), 2)
+    combo = panel.target_combo(panel.tree.topLevelItem(0).child(0))
     assert "measuring" not in combo.itemText(combo.findData("jpeg-45"))
 
 
@@ -907,7 +907,7 @@ def test_panel_lists_each_image(window, tmp_path, qapp):
     assert row.childCount() >= 1
     detail = row.child(0).text(1)
     assert "xref" in detail and "1ch" in detail
-    combo = w.analysisPanel.tree.itemWidget(row.child(0), 2)
+    combo = w.analysisPanel.target_combo(row.child(0))
     assert combo is not None
     assert combo.currentData() in ("1bpp", "keep", "gray-2", "gray-4", "gray-8")
 
@@ -1231,7 +1231,7 @@ def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
     for i in range(page1.childCount()):
         child = page1.child(i)
         xref = child.data(0, analyzepanel._XREF)
-        if xref and w.analysisPanel.tree.itemWidget(child, 2) is not None:
+        if xref and w.analysisPanel.target_combo(child) is not None:
             images[int(xref)] = child
     assert set(images) == {xref_red, xref_blue}
     for child in images.values():
@@ -1329,3 +1329,63 @@ def test_cancel_marks_unfinished_pages_cancelled(window, qapp):
     qapp.processEvents()
     assert panel.page_status_text(1) == STATUS_DONE
     assert panel.page_status_text(2) == STATUS_CANCELLED
+
+
+def test_image_row_uses_panel_width_and_wide_popup(window, qapp):
+    """Child detail and the target popup use the analyze panel's width, not a narrow column."""
+    panel = window.analysisPanel
+    panel.resize(360, 640)
+    panel.show()
+    qapp.processEvents()
+    panel.begin(1)
+    long_detail = (
+        "xref 12  2400x3000  300 dpi  ICC N=3  3ch 24bpp  none  no mask  "
+        "2.4 MB  links 1 page(s), 1 placement(s) [p1]"
+    )
+    long_keep = "keep: uncompressed RGB 8bpc, 2.4 MB  mae 0"
+    long_opt = "3ch 24bpp JPEG q85  180 KB  mae 1.2  max err 6 (under limit, plenty of room to read)"
+    panel.add_page({
+        "page": 1, "label": "COLOR", "target": "color",
+        "images": [{
+            "xref": 12, "detail": long_detail, "target": "keep",
+            "target_text": "keep", "keep_text": long_keep,
+            "candidates": [
+                {"id": "keep", "label": long_keep, "over": False},
+                {"id": "jpeg-85", "label": long_opt, "over": False},
+            ],
+        }],
+        "image_count": 1, "blocker_count": 0,
+    })
+    qapp.processEvents()
+    row = panel.tree.topLevelItem(0)
+    row.setExpanded(True)
+    qapp.processEvents()
+    panel._widen_child_rows()
+    qapp.processEvents()
+    child = row.child(0)
+    index = panel.tree.indexFromItem(child)
+    assert panel.tree.isFirstColumnSpanned(index.row(), index.parent())
+    host = panel.tree.itemWidget(child, 0)
+    assert host is not None
+    view_w = panel.tree.viewport().width()
+    assert view_w >= 300
+    # The host may start a little after the indent, but it must not stay at column 0's width.
+    assert host.width() > 180
+    assert host.width() >= view_w - 80
+    from krop.qt import QLabel
+    label = host.findChild(QLabel, "imageDetail")
+    assert label is not None
+    assert long_detail in label.text()
+    combo = panel.target_combo(child)
+    assert combo is not None
+    combo.showPopup()
+    qapp.processEvents()
+    view = combo.view()
+    fm = combo.fontMetrics()
+    if hasattr(fm, "horizontalAdvance"):
+        longest = max(fm.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
+    else:
+        longest = max(fm.width(combo.itemText(i)) for i in range(combo.count()))
+    assert view.minimumWidth() >= longest
+    assert view.minimumWidth() >= view_w - 8
+    combo.hidePopup()

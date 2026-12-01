@@ -119,7 +119,7 @@ def test_p0_exception_clears_the_busy_overlay(window, qapp):
         }, exc)
     qapp.processEvents()
     assert not viewer.busyVisible()
-    combo = panel.tree.itemWidget(panel.tree.topLevelItem(0).child(0), 2)
+    combo = panel.target_combo(panel.tree.topLevelItem(0).child(0))
     text = combo.itemText(combo.findData("jpeg-85"))
     assert "failed:" in text
     assert "Dither" in text
@@ -149,7 +149,7 @@ def test_preview_timeout_clears_the_overlay(window, qapp):
         qapp.processEvents()
         time.sleep(0.01)
     assert not viewer.busyVisible()
-    combo = panel.tree.itemWidget(panel.tree.topLevelItem(0).child(0), 2)
+    combo = panel.target_combo(panel.tree.topLevelItem(0).child(0))
     assert "preview timed out" in combo.itemText(combo.findData("jpeg-85"))
     # A late result for that token is discarded.
     rgba = np.zeros((2, 2, 4), np.uint8)

@@ -277,7 +277,7 @@ def test_preview_toggle_shows_quantized_pixels_and_does_not_write(window, tmp_pa
 
     # keep as is shows the original page, with no preview layer.
     child = w.analysisPanel.tree.topLevelItem(0).child(0)
-    combo = w.analysisPanel.tree.itemWidget(child, 2)
+    combo = w.analysisPanel.target_combo(child)
     combo.setCurrentIndex(combo.findData("keep"))
     qapp.processEvents()
     assert w.analysisPanel.preview_plan(1) == []

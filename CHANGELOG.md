@@ -4,6 +4,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Feature:** In the Analysis panel, each image row uses the full panel width for its detail text, and the target dropdown opens at least as wide as its longest choice.
 - **Feature:** View Changelog lists each change newest first, with Feature or Fix on the same line, instead of splitting features and fixes into separate sections.
 - **Feature:** Each Analysis page row shows whether it is queued, being analyzed, or done, and the status updates as the scan runs. A page with no images is marked done.
 - **Fix:** After you skip a region inward, Trim Margins with Re-detect off looks for ink only inside the current selection, so other edges can shrink without bringing back the skipped ink.

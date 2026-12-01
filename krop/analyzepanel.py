@@ -377,8 +377,26 @@ class AnalysisPanel(QDockWidget):
         self.tree = QTreeWidget()
         self.tree.setObjectName("analysisTree")
         self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size", "Status"])
-        self.tree.setColumnWidth(0, 50)
-        self.tree.setColumnWidth(STATUS_COL, 120)
+        self.tree.setUniformRowHeights(False)
+        self.tree.setColumnWidth(0, 44)
+        self.tree.setColumnWidth(2, 72)
+        self.tree.setColumnWidth(3, 56)
+        self.tree.setColumnWidth(4, 64)
+        self.tree.setColumnWidth(5, 72)
+        self.tree.setColumnWidth(STATUS_COL, 100)
+        header = self.tree.header()
+        try:
+            stretch = QHeaderView.ResizeMode.Stretch
+            interactive = QHeaderView.ResizeMode.Interactive
+        except AttributeError:
+            stretch = QHeaderView.Stretch
+            interactive = QHeaderView.Interactive
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(1, stretch)
+        for col in (0, 2, 3, 4, 5, STATUS_COL):
+            header.setSectionResizeMode(col, interactive)
+        self.tree.viewport().installEventFilter(self)
+        self.tree.header().installEventFilter(self)
         self.tree.setSelectionMode(_SINGLE)
         self.tree.setSelectionBehavior(_ROWS)
         self.tree.setFocusPolicy(_FOCUS)
@@ -407,6 +425,97 @@ class AnalysisPanel(QDockWidget):
         self._wake.set()
         self._submit_available()
         self._refresh_progress()
+
+    def eventFilter(self, obj, event):
+        try:
+            resize = QEvent.Type.Resize
+        except AttributeError:
+            resize = QEvent.Resize
+        if event.type() == resize:
+            self._widen_child_rows()
+        return False
+
+    def target_combo(self, item):
+        """The target dropdown for an image row, whether it sits in a column or a full-width host."""
+        if item is None:
+            return None
+        widget = self.tree.itemWidget(item, 2)
+        if isinstance(widget, QComboBox):
+            return widget
+        host = self.tree.itemWidget(item, 0)
+        if host is not None:
+            combo = host.findChild(QComboBox)
+            if combo is not None:
+                return combo
+        return None
+
+    def _host_child_row(self, child, text, combo=None):
+        """Lay a child row across the panel: detail (and optional dropdown) use the full width."""
+        index = self.tree.indexFromItem(child)
+        self.tree.setFirstColumnSpanned(index.row(), index.parent(), True)
+        host = QWidget()
+        host.setObjectName("imageTargetRow")
+        layout = QHBoxLayout(host)
+        layout.setContentsMargins(2, 1, 6, 1)
+        layout.setSpacing(8)
+        detail = QLabel(text or "")
+        detail.setObjectName("imageDetail")
+        detail.setWordWrap(True)
+        detail.setToolTip(text or "")
+        try:
+            expanding = QSizePolicy.Policy.Expanding
+            preferred = QSizePolicy.Policy.Preferred
+        except AttributeError:
+            expanding = QSizePolicy.Expanding
+            preferred = QSizePolicy.Preferred
+        detail.setSizePolicy(QSizePolicy(expanding, preferred))
+        layout.addWidget(detail, 1)
+        if combo is not None:
+            combo.setMinimumWidth(160)
+            layout.addWidget(combo, 0)
+        self.tree.setItemWidget(child, 0, host)
+        self._widen_child_rows()
+
+    def _widen_child_rows(self):
+        """Spanned item widgets otherwise stay as wide as column 0 (the page number)."""
+        tree = getattr(self, "tree", None)
+        if tree is None:
+            return
+        viewport = tree.viewport()
+        view_w = viewport.width() if viewport is not None else tree.width()
+        self._fit_columns_to_viewport(view_w)
+        for i in range(tree.topLevelItemCount()):
+            row = tree.topLevelItem(i)
+            if row is None:
+                continue
+            for j in range(row.childCount()):
+                child = row.child(j)
+                host = tree.itemWidget(child, 0)
+                if host is None:
+                    continue
+                rect = tree.visualItemRect(child)
+                left = rect.x() if rect.isValid() else tree.indentation()
+                width = max(80, view_w - int(left) - 2)
+                host.setFixedWidth(width)
+                hint = host.sizeHint()
+                if hint.height() < 20:
+                    hint.setHeight(24)
+                child.setSizeHint(0, hint)
+
+    def _fit_columns_to_viewport(self, view_w):
+        """Keep page columns inside the panel so a child row is not beside a scrollbar."""
+        tree = self.tree
+        if view_w < 80 or tree.columnCount() < 2:
+            return
+        stretch = 1
+        others = [i for i in range(tree.columnCount()) if i != stretch]
+        used = sum(tree.columnWidth(i) for i in others)
+        if used > view_w - 60:
+            scale = (view_w - 60) / float(used)
+            for i in others:
+                tree.setColumnWidth(i, max(32, int(tree.columnWidth(i) * scale)))
+            used = sum(tree.columnWidth(i) for i in others)
+        tree.setColumnWidth(stretch, max(60, int(view_w - used)))
 
     def set_running(self, name):
         self._path = name
@@ -1062,6 +1171,12 @@ class AnalysisPanel(QDockWidget):
         tip = im.get("link_tip") or ""
         if tip:
             child.setToolTip(1, tip)
+        host = self.tree.itemWidget(child, 0)
+        if host is not None:
+            label = host.findChild(QLabel, "imageDetail")
+            if label is not None:
+                label.setText(im.get("detail") or "")
+                label.setToolTip(tip or im.get("detail") or "")
 
     def add_page(self, page):
         if not page:
@@ -1109,26 +1224,29 @@ class AnalysisPanel(QDockWidget):
             self._install_combo(child, im)
         if not images:
             from krop.analyze import NO_IMAGES_NOTE
-            child = QTreeWidgetItem(["", NO_IMAGES_NOTE, "", "", "", ""])
+            child = QTreeWidgetItem(["", NO_IMAGES_NOTE, "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
             row.addChild(child)
+            self._host_child_row(child, NO_IMAGES_NOTE)
             row.setExpanded(True)
         for blocker in page.get("blockers") or []:
-            child = QTreeWidgetItem(["", blocker["text"], "", "", "", ""])
+            child = QTreeWidgetItem(["", blocker["text"], "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
             xref = _blocker_xref(blocker)
             if xref:
                 child.setData(0, _XREF, xref)
                 child.setData(0, _PAGES, _page_list(None, page["page"]))
             row.addChild(child)
+            self._host_child_row(child, blocker["text"])
         for note in page.get("notes") or []:
-            child = QTreeWidgetItem(["", note, "", "", "", ""])
+            child = QTreeWidgetItem(["", note, "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
             row.addChild(child)
+            self._host_child_row(child, note)
         self._set_page_status(row, "done")
 
     def _install_combo(self, child, im):
-        combo = QComboBox()
+        combo = TargetCombo(self)
         combo.setObjectName("imageTarget")
         _scrollable_combo(combo)
         candidates = list(im.get("candidates") or [])
@@ -1153,7 +1271,7 @@ class AnalysisPanel(QDockWidget):
         except Exception:
             signal = combo.currentIndexChanged
         signal.connect(lambda i, box=combo, item=child: self._on_target_changed(box, item, i))
-        self.tree.setItemWidget(child, 2, combo)
+        self._host_child_row(child, im.get("detail") or "", combo)
 
     def _on_target_changed(self, combo, item, index):
         if combo.signalsBlocked() or self._selecting:
@@ -1303,7 +1421,7 @@ class AnalysisPanel(QDockWidget):
                 continue
             child.setText(1, im.get("detail") or "")
             child.setText(3, im.get("target_text") or "")
-            combo = self.tree.itemWidget(child, 2)
+            combo = self.target_combo(child)
             if combo is None:
                 continue
             by_id = {c.get("id"): c for c in im.get("candidates") or []}
@@ -1531,6 +1649,50 @@ def _over_phrase(cand, limit):
         return "over limit"
     return " and ".join(parts) + " (over limit)"
 
+
+class TargetCombo(QComboBox):
+    """A target dropdown whose popup is as wide as its longest item, or the panel."""
+
+    def __init__(self, panel, parent=None):
+        QComboBox.__init__(self, parent)
+        self._panel = panel
+
+    def showPopup(self):
+        self._fit_popup_width()
+        QComboBox.showPopup(self)
+        self._fit_popup_width()
+        QTimer.singleShot(0, self._fit_popup_width)
+
+    def _text_width(self, text):
+        fm = self.fontMetrics()
+        if hasattr(fm, "horizontalAdvance"):
+            return fm.horizontalAdvance(text)
+        return fm.width(text)
+
+    def _panel_width(self):
+        panel = self._panel
+        if panel is None:
+            return 0
+        tree = getattr(panel, "tree", None)
+        if tree is not None and tree.viewport() is not None:
+            return tree.viewport().width()
+        return panel.width()
+
+    def _fit_popup_width(self):
+        view = self.view()
+        if view is None:
+            return
+        widest = self.width()
+        for i in range(self.count()):
+            widest = max(widest, self._text_width(self.itemText(i)) + 36)
+        widest = max(widest, int(self._panel_width()))
+        if widest <= 0:
+            return
+        view.setMinimumWidth(widest)
+        container = view.parentWidget()
+        if container is not None:
+            container.setMinimumWidth(widest)
+            container.resize(max(container.width(), widest), container.height())
 
 def _scrollable_combo(combo):
     """A short list with a scrollbar. Native macOS/Fusion popups ignore maxVisibleItems."""
