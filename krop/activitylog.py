@@ -32,6 +32,8 @@ _errors = False
 _last_input = None
 _log_where = None
 _stopped = False
+_level = "info"      # info | verbose
+_cli_level = None
 _CENTRAL_DAYS = 30
 
 
@@ -67,6 +69,35 @@ def tail(n=50):
     return [line.rstrip("\n") for line in lines[-count:]]
 
 
+def normalize_level(value, default="info"):
+    text = str(value or "").strip().lower()
+    if text in ("verbose", "debug", "all"):
+        return "verbose"
+    if text in ("info", "normal", "default"):
+        return "info"
+    return default
+
+
+def set_level(value, persist=False, from_cli=False):
+    """Set the log level for this process. persist writes it to QSettings."""
+    global _level, _cli_level
+    level = normalize_level(value, "info")
+    if from_cli:
+        _cli_level = level
+    _level = level
+    if persist:
+        try:
+            from krop.qt import QSettings
+            QSettings().setValue("Log/Level", level)
+        except Exception:
+            pass
+    return _level
+
+
+def is_verbose():
+    return _level == "verbose"
+
+
 def log(kind, msg):
     global _errors
     if _mode == "off":
@@ -97,6 +128,7 @@ def _write_header(path):
     log("SESSION", "python %s" % platform.python_version())
     log("SESSION", "log %s" % path)
     log("SESSION", "argv %r" % (sys.argv,))
+    log("SESSION", "log-level %s" % (_level,))
 
 
 def _settings_value(key, default):
@@ -367,10 +399,11 @@ def _disabled(path):
     return bool(path) and str(path).lower() in ("off", "0", "no", "false")
 
 
-def install(win, path, keep=None, location=None):
+def install(win, path, keep=None, location=None, level=None):
     """path None -> log beside the input PDF (or the central folder) once opened.
     path 'off' -> disable. Any other path is appended to and never deleted.
     keep/location override the saved preferences for this process.
+    level 'verbose' logs every analysis job and scheduler decision.
     """
     global _mode, _f, _path, _buf, _policy, _location, _cli_keep, _cli_location
     global _errors, _stopped, _last_input, _log_where
@@ -393,6 +426,10 @@ def install(win, path, keep=None, location=None):
         _policy = _saved_policy()
     if _location == "central":
         prune_central_logs()
+    if level not in (None, ""):
+        set_level(level, from_cli=True)
+    else:
+        set_level(_settings_value("Log/Level", "info"))
     if _disabled(path) or (_policy == "off" and not (path and not _disabled(path))):
         _mode = "off"
         return

@@ -155,6 +155,15 @@ class MainWindow(QMainWindow):
         log_prefs = QAction(self.tr("Run log..."), self)
         log_prefs.triggered.connect(self.slotLogPreferences)
         settings_menu.addAction(log_prefs)
+        self.actionVerboseLog = QAction(self.tr("Verbose analysis log"), self)
+        self.actionVerboseLog.setObjectName("actionVerboseLog")
+        self.actionVerboseLog.setCheckable(True)
+        self.actionVerboseLog.setToolTip(self.tr(
+            "Write every analysis job, measurement, and scheduler decision to the run log. "
+            "You can also pass --log-level verbose or set KROPPY_LOG_LEVEL=verbose."))
+        self.actionVerboseLog.toggled.connect(self.slotVerboseLog)
+        settings_menu.addAction(self.actionVerboseLog)
+        self.syncVerboseLogAction()
         self._analysis_job = None
         self._analysis_jobs = []
         from krop.analyzepanel import AnalysisPanel
@@ -519,6 +528,20 @@ class MainWindow(QMainWindow):
         runner = getattr(dlg, "exec", None) or getattr(dlg, "exec_")
         if runner():
             self.applyLogPreferencesDialog(dlg)
+
+    def syncVerboseLogAction(self):
+        from krop.activitylog import is_verbose
+        action = getattr(self, "actionVerboseLog", None)
+        if action is None:
+            return
+        action.blockSignals(True)
+        action.setChecked(is_verbose())
+        action.blockSignals(False)
+
+    def slotVerboseLog(self, checked):
+        from krop.activitylog import set_level
+        set_level("verbose" if checked else "info", persist=True)
+        self.syncVerboseLogAction()
 
     def slotAbout(self):
         from krop.version import __version__

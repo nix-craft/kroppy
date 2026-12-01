@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Feature:** A verbose analysis log records every job that is queued, started, finished, cancelled, or failed, plus timings, sizes, error values, and why the scheduler did or did not take a page. Turn it on with --log-level verbose, KROPPY_LOG_LEVEL=verbose, or Settings → Verbose analysis log.
+
 - **Fix:** A full analysis of a page that is not on screen now queues that page's candidate measurements, so pages no longer sit at measuring with an empty work queue. A stale analysis generation also releases the page so it can be tried again. The document summary waits until every page is fully measured. External encoders (jpegtran, jbig2) are stopped if they hang for two minutes.
 
 - **Fix:** After a finished analysis, Trim Margins on all pages (individual selections) no longer overwrites later pages with another page's results. Walking the pages no longer yanks the Analysis focus, and a late cheap first-pass result cannot replace a completed full page.

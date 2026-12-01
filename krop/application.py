@@ -139,6 +139,8 @@ def main():
     parser.add_argument('--log', help='run log to append to, one flushed line per event. A path is always kept. "off" disables logging. By default the log is <input>.kroppy.log beside the PDF and is deleted when the session ends with no errors. $KROP_LOG is used when this option is omitted')
     parser.add_argument('--log-keep', choices=['always', 'on-error', 'never'], help='always: keep the run log; on-error: delete it when the session ends with no errors (default); never: do not write a run log (same as --log off). Ignored when --log names a file, which is always kept')
     parser.add_argument('--log-location', choices=['beside', 'central'], help='where an automatic run log is written: beside the PDF (default) or a central folder (~/.local/state/kroppy, ~/Library/Logs/kroppy, or %%LOCALAPPDATA%%\\kroppy\\logs). Ignored when --log names a file. Central logs older than 30 days are removed on startup')
+
+    parser.add_argument('--log-level', choices=['info', 'verbose'], default=None, help='how much to write to the run log: info (default) or verbose (every analysis job, measurement, and scheduler decision). $KROPPY_LOG_LEVEL does the same. A Settings menu toggle is also available')
     parser.add_argument('--go', action='store_true', help='output PDF without opening the kroppy window (using the choices supplied on the command line); if used in a script without X server access, you can run kroppy using xvfb-run')
     parser.add_argument('--analyze-only', action='store_true', help='print a color/bit-depth recommendation and exit without opening the window')
     parser.add_argument('--analyze-json', metavar='FILE', help='write the full analysis JSON to FILE and exit without opening the window')
@@ -179,7 +181,10 @@ def main():
     from krop.filedialog import qt_file_dialog_requested
     window=MainWindow()
     window.forceQtFileDialog = bool(args.qt_file_dialog) or qt_file_dialog_requested()
-    _installLog(window, _logPath, keep=args.log_keep, location=args.log_location)
+    _logLevel = args.log_level or os.environ.get("KROPPY_LOG_LEVEL")
+    _installLog(window, _logPath, keep=args.log_keep, location=args.log_location, level=_logLevel)
+    if hasattr(window, "syncVerboseLogAction"):
+        window.syncVerboseLogAction()
 
     # After the window and the log exist, and before the file opens, so a
     # client can connect while startup continues. --analyze-only and
