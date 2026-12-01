@@ -160,7 +160,7 @@ def test_gray_stats_and_color_stats_and_decode():
     g = ((np.arange(20 * 30).reshape(20, 30) % 16) * 17).astype(np.uint8)
     st = gray_stats(g)
     assert st["qerr_max"] == 0 and st["exact17"] == 100
-    rgb = np.dstack([g, g, (g + 17) % 256])
+    rgb = np.dstack([g, g, (g.astype(int) + 17) % 256]).astype(np.uint8)
     cs = color_stats(rgb)
     assert cs["x17_colors"] >= 2 and "pal16" in cs
     pdf = pikepdf.new()

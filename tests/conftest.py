@@ -1,4 +1,4 @@
-import os, sys, shutil
+import os, sys, shutil, tempfile
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -21,6 +21,24 @@ def scan(tmp_path):
     p = tmp_path / "scanlike.pdf"
     shutil.copy(os.path.join(DATA, "scanlike.pdf"), p)
     return str(p)
+
+
+# QLocalServer on macOS fails with "Name error" when the socket path
+# is longer than sockaddr_un.sun_path (104 bytes, including the NUL).
+# pytest's tmp_path under /var/folders often exceeds that, so control
+# tests listen in a short directory under /tmp.
+def control_sock(runtime):
+    return os.path.join(runtime, "kroppy-%d.sock" % os.getpid())
+
+
+@pytest.fixture
+def short_runtime(monkeypatch):
+    path = tempfile.mkdtemp(prefix="kp", dir="/tmp")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", path)
+    # Keep discover_sockets() from also scanning a long or shared temp dir.
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: path)
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def new_window(log):

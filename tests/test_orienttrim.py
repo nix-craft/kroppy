@@ -8,6 +8,7 @@ import pymupdf
 from krop.control import start_control
 from krop.ctl import build_args
 from krop.orienttrim import keep_page_orientation
+from tests.conftest import control_sock
 from tests.test_control import _call
 
 
@@ -83,14 +84,12 @@ def _portrait_sheet(path):
     doc.close()
 
 
-def test_label_and_maintain_orientation_on_a_real_trim(window, tmp_path, qapp, monkeypatch):
+def test_label_and_maintain_orientation_on_a_real_trim(window, tmp_path, qapp, short_runtime):
     assert window.checkRecrop.text() == "Re-detect margins (ignore remembered crops)"
     assert "turns itself off after the next trim" in window.checkRecrop.toolTip()
     assert window.checkMaintainOrientation.text() == "Maintain orientation"
     assert window.checkMaintainOrientation.isChecked() is False
 
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    os.makedirs(tmp_path / "run")
     path = str(tmp_path / "tall.pdf")
     _portrait_sheet(path)
     window.resize(900, 700)
@@ -98,7 +97,7 @@ def test_label_and_maintain_orientation_on_a_real_trim(window, tmp_path, qapp, m
     qapp.processEvents()
     window.openFile(path, False)
     qapp.processEvents()
-    sock = str(tmp_path / "run" / ("kroppy-%d.sock" % os.getpid()))
+    sock = control_sock(short_runtime)
     assert start_control(window, sock) is not None
     assert stat.S_ISSOCK(os.stat(sock).st_mode)
     window.checkCopierTrim.setChecked(False)

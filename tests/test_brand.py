@@ -34,18 +34,33 @@ def test_window_and_about_say_kroppy(qapp, tmp_path):
         assert any("Help" in a.text() for a in help_menu)
         about = help_menu[0].menu().actions()[0]
         assert about.text() == "About kroppy"
-        from krop.qt import QTimer
+        from krop.qt import QMessageBox, QTimer
         seen = []
 
         def close_box():
+            boxes = [
+                w for w in QApplication.topLevelWidgets()
+                if isinstance(w, QMessageBox)
+            ]
             box = QApplication.activeModalWidget()
-            seen.append("" if box is None else box.text())
-            if box is not None:
-                box.close()
+            if box is not None and box not in boxes:
+                boxes.append(box)
+            if not boxes:
+                QTimer.singleShot(20, close_box)
+                return
+            box = boxes[0]
+            parts = [box.windowTitle() or ""]
+            if hasattr(box, "text"):
+                parts.append(box.text() or "")
+            if hasattr(box, "informativeText"):
+                parts.append(box.informativeText() or "")
+            seen.append(" ".join(parts))
+            box.close()
 
         QTimer.singleShot(0, close_box)
         w.slotAbout()
-        assert seen and "kroppy" in seen[0] and __version__ in seen[0]
+        assert seen, "About box did not appear"
+        assert "kroppy" in seen[0] and __version__ in seen[0]
         w.close()
     finally:
         app.setOrganizationName(saved[0])

@@ -17,6 +17,9 @@ from krop.control import (
     start_control,
 )
 from krop.ctl import build_args, transact
+from tests.conftest import control_sock
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_control_is_off_unless_requested(tmp_path, monkeypatch, window):
@@ -75,12 +78,10 @@ def _call(qapp, path, cmd, args=None, timeout=30):
     return resp["result"]
 
 
-def test_control_socket_roundtrip(window, tmp_path, qapp, monkeypatch):
+def test_control_socket_roundtrip(window, tmp_path, qapp, short_runtime):
     import numpy as np
     import pymupdf
 
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    os.makedirs(tmp_path / "run")
     doc = pymupdf.open()
     page = doc.new_page()
     arr = np.zeros((48, 64, 3), np.uint8)
@@ -99,7 +100,7 @@ def test_control_socket_roundtrip(window, tmp_path, qapp, monkeypatch):
     window.show()
     qapp.processEvents()
 
-    sock = str(tmp_path / "run" / ("kroppy-%d.sock" % os.getpid()))
+    sock = control_sock(short_runtime)
     server = start_control(window, sock)
     assert server is not None
     mode = os.stat(sock).st_mode
@@ -186,10 +187,11 @@ def test_control_socket_roundtrip(window, tmp_path, qapp, monkeypatch):
     assert option["value"] == 6
     assert _call(qapp, sock, "state")["options"]["mean_error"] == 6
 
+    env = dict(os.environ)
+    env["PYTHONPATH"] = REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
     proc = subprocess.Popen(
         [sys.executable, "-m", "krop.ctl", "--sock", sock, "ping"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/workspace",
-        env=dict(os.environ, PYTHONPATH="/workspace"),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=REPO_ROOT, env=env,
     )
     deadline = time.time() + 10
     while proc.poll() is None and time.time() < deadline:
@@ -212,7 +214,18 @@ def _drain(pipe, sink):
         pass
 
 
-def test_main_control_flag_answers_ping_and_state(tmp_path):
+def test_default_socket_path_stays_short(monkeypatch, tmp_path):
+    import tempfile
+    long_dir = tmp_path / ("x" * 120)
+    long_dir.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(long_dir))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(long_dir))
+    path = default_socket_path(1234)
+    assert len(os.fsencode(path)) <= 103
+    assert path.endswith("kroppy-1234.sock")
+
+
+def test_main_control_flag_answers_ping_and_state(tmp_path, short_runtime):
     """python -m krop --control PATH file.pdf must listen before the window is used."""
     import pymupdf
     doc = pymupdf.open()
@@ -220,14 +233,14 @@ def test_main_control_flag_answers_ping_and_state(tmp_path):
     pdf = str(tmp_path / "file.pdf")
     doc.save(pdf)
     doc.close()
-    sock = str(tmp_path / "kroppy-amy.sock")
+    sock = control_sock(short_runtime)
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
-    env["PYTHONPATH"] = "/workspace" + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
     env.pop("KROPPY_CONTROL", None)
     proc = subprocess.Popen(
         [sys.executable, "-m", "krop", "--control", sock, "--log", "off", pdf],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/workspace", env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=REPO_ROOT, env=env,
     )
     err_box = []
     out_box = []

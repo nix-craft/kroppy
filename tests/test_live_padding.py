@@ -9,13 +9,12 @@ import pytest
 from krop.control import start_control
 from krop.ctl import build_args
 from krop.padding import parse_padding
+from tests.conftest import control_sock
 from tests.test_control import _call
 
 
-def test_padding_only_retrim_skips_detection_and_matches_fresh(window, tmp_path, qapp, monkeypatch):
+def test_padding_only_retrim_skips_detection_and_matches_fresh(window, tmp_path, qapp, short_runtime):
     """Padding 30, 0, 30 from the remembered box matches a fresh search."""
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    os.makedirs(tmp_path / "run")
     path = str(tmp_path / "sheet.pdf")
     _sheet(path)
     window.resize(900, 700)
@@ -23,7 +22,7 @@ def test_padding_only_retrim_skips_detection_and_matches_fresh(window, tmp_path,
     qapp.processEvents()
     window.openFile(path, False)
     qapp.processEvents()
-    sock = str(tmp_path / "run" / ("kroppy-%d.sock" % os.getpid()))
+    sock = control_sock(short_runtime)
     assert start_control(window, sock) is not None
     window.checkCopierTrim.setChecked(False)
     window.ui.checkTrimUseAllPages.setChecked(False)
@@ -138,9 +137,7 @@ def _assert_padding_delta(image, tight, loose, pixels):
         assert abs(got - pixels) <= 3, (index, got, pixels, tight, loose)
 
 
-def test_each_trim_reads_padding_changed_between_runs(window, tmp_path, qapp, monkeypatch):
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    os.makedirs(tmp_path / "run")
+def test_each_trim_reads_padding_changed_between_runs(window, tmp_path, qapp, short_runtime):
     path = str(tmp_path / "sheet.pdf")
     _sheet(path)
     window.resize(900, 700)
@@ -148,7 +145,7 @@ def test_each_trim_reads_padding_changed_between_runs(window, tmp_path, qapp, mo
     qapp.processEvents()
     window.openFile(path, False)
     qapp.processEvents()
-    sock = str(tmp_path / "run" / ("kroppy-%d.sock" % os.getpid()))
+    sock = control_sock(short_runtime)
     server = start_control(window, sock)
     assert server is not None
     assert stat.S_ISSOCK(os.stat(sock).st_mode)
@@ -207,10 +204,8 @@ def _with_existing_crop(path):
     os.replace(tmp, path)
 
 
-def test_retrim_without_reset_on_a_file_with_crops(window, tmp_path, qapp, monkeypatch):
+def test_retrim_without_reset_on_a_file_with_crops(window, tmp_path, qapp, short_runtime):
     """Nick's sequence: trim, change padding, trim again. Do not rebuild the selection."""
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    os.makedirs(tmp_path / "run")
     path = str(tmp_path / "cropped.pdf")
     _with_existing_crop(path)
     window.resize(900, 700)
@@ -222,7 +217,7 @@ def test_retrim_without_reset_on_a_file_with_crops(window, tmp_path, qapp, monke
     recovered = [window.viewer.cropValues(i) for i in range(window.viewer.numPages())]
     assert recovered[0][0][0] > 0.02
 
-    sock = str(tmp_path / "run" / ("kroppy-%d.sock" % os.getpid()))
+    sock = control_sock(short_runtime)
     server = start_control(window, sock)
     assert server is not None
     window.checkCopierTrim.setChecked(False)

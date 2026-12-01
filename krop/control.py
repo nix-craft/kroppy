@@ -13,13 +13,31 @@ import tempfile
 import time
 
 
+# sockaddr_un.sun_path is 104 bytes on macOS (including the trailing NUL)
+# and 108 on most Linux systems. Stay under the tighter limit.
+_MAX_SOCKET_PATH = 103
+
+
+def _fits_socket_path(path):
+    try:
+        return len(os.fsencode(path)) <= _MAX_SOCKET_PATH
+    except (TypeError, UnicodeEncodeError, OSError):
+        return False
+
+
 def default_socket_path(pid=None):
-    """$XDG_RUNTIME_DIR/kroppy-<pid>.sock, or /tmp/kroppy-$USER.sock."""
+    """$XDG_RUNTIME_DIR/kroppy-<pid>.sock, or a short path under /tmp."""
+    name = "kroppy-%d.sock" % int(pid or os.getpid())
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and os.path.isdir(runtime):
-        return os.path.join(runtime, "kroppy-%d.sock" % int(pid or os.getpid()))
+        path = os.path.join(runtime, name)
+        if _fits_socket_path(path):
+            return path
     user = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
-    return os.path.join(tempfile.gettempdir(), "kroppy-%s.sock" % user)
+    path = os.path.join(tempfile.gettempdir(), "kroppy-%s.sock" % user)
+    if _fits_socket_path(path):
+        return path
+    return os.path.join("/tmp", name)
 
 
 def resolve_control_path(cli_value, env_value=None):
@@ -132,6 +150,14 @@ def _local_server():
     return QLocalServer, QLocalSocket
 
 
+# Import QtNetwork at load time. A lazy import inside ControlServer can
+# crash if it runs while the interpreter is collecting garbage.
+try:
+    _local_server()
+except Exception:
+    pass
+
+
 class ControlError(Exception):
     pass
 
@@ -191,6 +217,10 @@ class ControlServer(object):
                 os.remove(self.path)
             except OSError:
                 pass
+        if not _fits_socket_path(self.path):
+            raise ControlError(
+                "control socket path is too long for this system (%d bytes): %s"
+                % (len(os.fsencode(self.path)), self.path))
         self._server_cls.removeServer(self.path)
         try:
             option = self._server_cls.SocketOption.UserAccessOption
