@@ -1235,6 +1235,9 @@ class AnalysisPanel(QDockWidget):
                 from krop.imagetarget import choose_smallest
                 from krop.analyze import apply_chosen_target
                 best = choose_smallest(matches[0].get("candidates") or [], matches[0].get("bytes") or 0)
+                rec_id = best.get("id") if best else "keep"
+                for im in matches:
+                    im["recommended_target"] = rec_id
                 if best and best.get("id") != matches[0].get("target"):
                     apply_chosen_target(holder, xref, best)
         self._refresh_after_choice()
@@ -1536,12 +1539,19 @@ class AnalysisPanel(QDockWidget):
             return remembered
         if self.document_target() == "recommended" and not manual:
             rec = (im or {}).get("recommended_target")
-            if rec:
+            pending = any(c.get("pending") for c in (im or {}).get("candidates") or [])
+            # "keep" is only a placeholder while heavy ladder steps are still
+            # pending. After they are measured, use the smallest safe target.
+            if rec and rec != "keep":
+                return rec
+            if rec == "keep" and pending:
                 return rec
             from krop.imagetarget import choose_smallest
             best = choose_smallest((im or {}).get("candidates") or [], (im or {}).get("bytes") or 0)
             if best and best.get("id"):
                 return best["id"]
+            if rec:
+                return rec
         return (remembered or (im or {}).get("chosen_target")
                 or (im or {}).get("recommended_target") or (im or {}).get("target"))
 

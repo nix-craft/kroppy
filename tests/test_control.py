@@ -17,7 +17,7 @@ from krop.control import (
     start_control,
 )
 from krop.ctl import build_args, transact
-from tests.conftest import control_sock
+from tests.conftest import cli_env, control_sock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -236,9 +236,7 @@ def test_main_control_flag_answers_ping_and_state(tmp_path, short_runtime):
     doc.save(pdf)
     doc.close()
     sock = control_sock(short_runtime)
-    env = dict(os.environ)
-    env["QT_QPA_PLATFORM"] = "offscreen"
-    env["PYTHONPATH"] = REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    env = cli_env(tmp_path)
     env.pop("KROPPY_CONTROL", None)
     proc = subprocess.Popen(
         [sys.executable, "-m", "krop", "--control", sock, "--log", "off", pdf],

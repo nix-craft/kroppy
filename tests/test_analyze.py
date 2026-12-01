@@ -1,5 +1,7 @@
 """Read-only color and bit-depth recommendations."""
 import json, os, subprocess, sys, time
+
+from tests.conftest import cli_env
 import pymupdf
 import pytest
 
@@ -424,9 +426,7 @@ def test_analyze_only_cli(tmp_path):
     src = str(tmp_path / "bw.pdf")
     _save(doc, src)
     js = str(tmp_path / "out.json")
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen",
-               PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-               KROP_LOG="off")
+    env = cli_env(tmp_path, KROP_LOG="off")
     r = subprocess.run([sys.executable, "-m", "krop", "--analyze-only", "--analyze-json", js,
                         "--log", "off", src], env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr

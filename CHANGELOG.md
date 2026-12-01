@@ -4,6 +4,10 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** After deferred candidate measurements finish, the recommended target is updated from the placeholder keep to the smallest safe option. wait_idle and the Analysis Status no longer stay stuck when the chosen target already moved on.
+
+- **Fix:** When XDG_CONFIG_HOME is set, settings are stored as an ini file there on every platform, including macOS. Qt's native macOS backend would otherwise ignore that variable and keep using the user's real preferences.
+
 - **Feature:** Analysis uses one worker per CPU core (override with KROPPY_WORKERS or the Analysis/Workers setting). Page scans run in a process pool; image measurements stay on threads in the app so they share the decoded-image cache and can run jpegtran and jbig2 at the same time. The page on screen still comes first; a core is reserved for it only while it still needs work. The verbose log tags each job with a worker id.
 
 - **Fix:** The Analysis Label column can be resized again by dragging the separator between Label and Target. Leftover panel width now goes to Status, so a header refit no longer snaps Label back.

@@ -83,6 +83,24 @@ def _append_analyze_log(args, data):
         os.remove(log_path)
 
 
+def configure_settings_backend():
+    """Honor XDG_CONFIG_HOME on every platform, including macOS.
+
+    Qt's native macOS backend uses CFPreferences, which ignores both
+    XDG_CONFIG_HOME and HOME. Without this switch, a --go test (or any
+    CLI run that sets XDG_CONFIG_HOME to isolate settings) would still
+    read and write the user's real kroppy preferences, including
+    Hard Crop on Save.
+    """
+    import os
+    path = os.environ.get("XDG_CONFIG_HOME")
+    if not path:
+        return
+    from krop.qt import QSettings
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, path)
+    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+
+
 def migrate_qsettings():
     """Copy settings saved when the application name was "krop", once.
 
@@ -165,6 +183,7 @@ def main():
         return
 
     from krop.qt import QApplication
+    configure_settings_backend()
     app = QApplication(sys.argv)
     app.setOrganizationName("arminstraub.com")
     app.setOrganizationDomain("arminstraub.com")

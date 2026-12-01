@@ -3,6 +3,8 @@ import io, os, shutil, subprocess, sys
 import numpy as np
 import pikepdf
 import pymupdf
+
+from tests.conftest import cli_env
 import pytest
 from PIL import Image, ImageDraw
 
@@ -406,11 +408,7 @@ def test_setting_defaults_off_and_persists(reset_hardcrop_setting, tmp_path, qap
 
 
 def test_cli_help_and_go(tmp_path):
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=root)
-    # keep krop's saved settings out of the real home directory
-    env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
-    os.makedirs(env["XDG_CONFIG_HOME"], exist_ok=True)
+    env = cli_env(tmp_path)
     help_r = subprocess.run([sys.executable, "-m", "krop", "--help"], env=env, capture_output=True, text=True, check=True)
     assert "--hard-crop" in help_r.stdout
     src = str(tmp_path / "scan.pdf")

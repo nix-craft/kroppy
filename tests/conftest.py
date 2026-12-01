@@ -25,6 +25,22 @@ def scan(tmp_path):
     return str(p)
 
 
+def cli_env(tmp_path, **extra):
+    """Environment for a kroppy subprocess that cannot touch user settings.
+
+    XDG_CONFIG_HOME is enough on Linux. On macOS, Qt's native QSettings
+    backend ignores that variable and HOME, so application.py switches
+    to an ini file under XDG_CONFIG_HOME when the variable is set.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg = tmp_path / "config"
+    os.makedirs(cfg, exist_ok=True)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=root,
+               XDG_CONFIG_HOME=str(cfg))
+    env.update(extra)
+    return env
+
+
 # QLocalServer on macOS fails with "Name error" when the socket path
 # is longer than sockaddr_un.sun_path (104 bytes, including the NUL).
 # pytest's tmp_path under /var/folders often exceeds that, so control

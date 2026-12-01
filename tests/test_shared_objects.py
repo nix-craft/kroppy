@@ -2,6 +2,8 @@
 import io, os, subprocess, sys
 import pymupdf
 
+from tests.conftest import cli_env
+
 
 def _shared_image_pdf(path):
     pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 600, 800), False)
@@ -21,8 +23,7 @@ def test_shared_image_stays_shared(tmp_path):
     src, out = str(tmp_path / "in.pdf"), str(tmp_path / "out.pdf")
     _shared_image_pdf(src)
     assert len({x[0] for p in pymupdf.open(src) for x in p.get_images()}) == 1
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=root)
+    env = cli_env(tmp_path)
     subprocess.run([sys.executable, "-m", "krop", "--go", "--trim", "--trim-use", "all",
                     "--optimize", "no", "--log", "off", "-o", out, src],
                    env=env, timeout=120, check=True)

@@ -1,12 +1,13 @@
 """The program introduces itself as kroppy and keeps old settings."""
 import os, subprocess, sys
 
+from tests.conftest import cli_env
+
 from krop.version import __version__
 
 
-def test_version_and_help_say_kroppy():
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen",
-               PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+def test_version_and_help_say_kroppy(tmp_path):
+    env = cli_env(tmp_path)
     ver = subprocess.run([sys.executable, "-m", "krop", "--version"],
                          env=env, capture_output=True, text=True, check=True)
     assert ver.stdout.strip() == "kroppy " + __version__
@@ -59,6 +60,14 @@ def test_window_and_about_say_kroppy(qapp, tmp_path):
 
         QTimer.singleShot(0, close_box)
         w.slotAbout()
+        # QMessageBox.about() is modal on Linux but modeless on macOS,
+        # including under the offscreen plugin, so the close timer only
+        # runs once we pump the event loop.
+        import time
+        deadline = time.time() + 2
+        while not seen and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
         assert seen, "About box did not appear"
         assert "kroppy" in seen[0] and __version__ in seen[0]
         w.close()
