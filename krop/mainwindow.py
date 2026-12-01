@@ -261,6 +261,7 @@ class MainWindow(QMainWindow):
         self.actionTrimMarginsEveryPage.setIcon(QIcon.fromTheme('transform-crop'))
         self.actionTrimMarginsEveryPage.setShortcut(self.tr("Ctrl+Shift+T"))
         self.actionTrimMarginsEveryPage.triggered.connect(self.slotTrimMarginsEveryPage)
+        self._has_trimmed = False
         _acts = self.ui.toolBar.actions()
         _i = _acts.index(self.ui.actionTrimMarginsAll)
         if _i + 1 < len(_acts):
@@ -320,6 +321,7 @@ class MainWindow(QMainWindow):
         self.checkRecrop.setObjectName("checkRecropFromBeginning")
         self.checkRecrop.setToolTip(self.tr(
             "Search every page's content again instead of reusing the last trim; turns itself off after the next trim."))
+        self.checkRecrop.toggled.connect(lambda _v: self._update_trim_labels())
         self.ui.gridLayout_3.addWidget(self.checkRecrop, 4, 0, 1, 2)
         self.checkMaintainOrientation = QCheckBox(self.tr("Maintain orientation"), self.ui.groupTrimMargins)
         self.checkMaintainOrientation.setObjectName("checkMaintainOrientation")
@@ -559,6 +561,8 @@ class MainWindow(QMainWindow):
                     self.statusBar().showMessage(self.tr("Run log: %s") % fallback)
             log("OPEN", fileName)
             self._forget_trim_memory()
+            self._has_trimmed = False
+            self._update_trim_labels()
             if recoverCrops is None:
                 recoverCrops = self.recoverCrops
             recovered = None
@@ -1348,6 +1352,23 @@ class MainWindow(QMainWindow):
         if box is not None and box.isChecked():
             box.setChecked(False)
         self._trim_force_fresh = False
+        self._update_trim_labels()
+
+    def _update_trim_labels(self):
+        """After the first trim, the buttons say ReTrim unless Re-detect is on."""
+        recrop = getattr(self, "checkRecrop", None)
+        retrim = bool(getattr(self, "_has_trimmed", False)) and not (
+            recrop is not None and recrop.isChecked())
+        one = self.tr("ReTrim Margins") if retrim else self.tr("Trim Margins")
+        all_pages = (self.tr("ReTrim Margins on all pages") if retrim
+                     else self.tr("Trim Margins on all pages"))
+        if getattr(self, "ui", None) is not None:
+            self.ui.actionTrimMargins.setText(one)
+            self.ui.actionTrimMarginsAll.setText(one)
+            self.ui.actionTrimMarginsAll.setToolTip(one)
+        act = getattr(self, "actionTrimMarginsEveryPage", None)
+        if act is not None:
+            act.setText(all_pages)
 
     def slotTrimMargins(self):
         if self.viewer.isEmpty():
@@ -1467,6 +1488,8 @@ class MainWindow(QMainWindow):
             # set selection to new values. Moving the box clears any old memory.
             nrect = sel.mapRectFromImage(nrect)
             sel.setBoundingRect(nrect.topLeft(), nrect.bottomRight())
+            self._has_trimmed = True
+            self._update_trim_labels()
             sel._trim_memory = {
                 "content": QRectF(content),
                 "pad": (dtop, dright, dbottom, dleft),
