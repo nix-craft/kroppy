@@ -395,6 +395,14 @@ class AnalysisPanel(QDockWidget):
         self.tree = QTreeWidget()
         self.tree.setObjectName("analysisTree")
         self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size", "Status"])
+        self.tree.headerItem().setToolTip(2, (
+            "On a page row, a short label for the page as a whole: color, gray-8, "
+            "bw-1, and similar. On an image, the dropdown is the storage format "
+            "written when you Save. The default is Recommended: the smallest "
+            "encoding that stays under the mean-error limit. keep is the original "
+            "stream, left unchanged. Orange choices are over the error limit; "
+            "you can still pick one."
+        ))
         self.tree.setUniformRowHeights(False)
         self.tree.setColumnWidth(0, 44)
         self.tree.setColumnWidth(2, 72)
@@ -425,6 +433,7 @@ class AnalysisPanel(QDockWidget):
         self.tree.itemClicked.connect(self._on_clicked)
         self.tree.itemPressed.connect(self._on_clicked)
         self.tree.itemSelectionChanged.connect(self._on_selection_changed)
+        self.tree.itemExpanded.connect(self._on_page_expanded)
         layout.addWidget(self.tree)
         self.legend = QLabel("… queued, ⏳ analyzing, ✓ done, ⚠ failed; orange = error over limit; measuring… = size still being computed")
         self.legend.setObjectName("analysisLegend")
@@ -802,6 +811,17 @@ class AnalysisPanel(QDockWidget):
             return
         kind = payload.get("kind")
         if message.get("error") is not None:
+            if kind in ("measure", "preview"):
+                short = str(message.get("error")).strip().splitlines()[0]
+                self._mark_target_note(
+                    payload.get("xref"), payload.get("target"),
+                    "failed: " + short, str(message.get("error")))
+                self._log_p0("failed %s xref %s %s: %s" % (
+                    kind, payload.get("xref"), payload.get("target"), short),
+                    message.get("error"))
+                self._refresh_progress()
+                self._submit_available()
+                return
             self._show_worker_error(message.get("error"))
             if kind == "page":
                 self._scheduler.mark_scanned(payload.get("page"), "error")
@@ -1230,6 +1250,7 @@ class AnalysisPanel(QDockWidget):
         row.setText(0, str(page["page"]))
         row.setText(1, page.get("label") or "")
         row.setText(2, page.get("target") or "")
+        row.setToolTip(2, _page_target_tip(page))
         row.setText(3, str(count))
         row.setText(4, str(page.get("blocker_count") or 0))
         row.setText(5, _size_text(page.get("image_bytes"), page.get("image_est"), page.get("savings_pct")))
@@ -1277,8 +1298,7 @@ class AnalysisPanel(QDockWidget):
             combo.addItem(_candidate_label(cand, im, self.error_threshold()), cand.get("id"))
             self._style_combo_row(combo, combo.count() - 1, cand, im)
         share = im.get("share_key") or ""
-        chosen = self._choices.get(share) or self._choices.get(str(im.get("xref")))
-        chosen = chosen or im.get("chosen_target") or im.get("recommended_target") or im.get("target")
+        chosen = self._intended_choice(im)
         combo.blockSignals(True)
         index = combo.findData(chosen)
         if index >= 0:
@@ -1293,6 +1313,40 @@ class AnalysisPanel(QDockWidget):
             signal = combo.currentIndexChanged
         signal.connect(lambda i, box=combo, item=child: self._on_target_changed(box, item, i))
         self._host_child_row(child, im.get("detail") or "", combo)
+
+    def _intended_choice(self, im):
+        """Target the combo should show, honoring a manual pick."""
+        xref = im.get("xref") if im else None
+        try:
+            manual = xref is not None and int(xref) in getattr(self, "_manual_xrefs", set())
+        except (TypeError, ValueError):
+            manual = False
+        share = (im or {}).get("share_key") or ""
+        remembered = self._choices.get(share) or self._choices.get(str(xref) if xref is not None else "")
+        if manual and remembered:
+            return remembered
+        if self.document_target() == "recommended" and not manual:
+            rec = (im or {}).get("recommended_target")
+            if rec:
+                return rec
+            from krop.imagetarget import choose_smallest
+            best = choose_smallest((im or {}).get("candidates") or [], (im or {}).get("bytes") or 0)
+            if best and best.get("id"):
+                return best["id"]
+        return (remembered or (im or {}).get("chosen_target")
+                or (im or {}).get("recommended_target") or (im or {}).get("target"))
+
+    def _on_page_expanded(self, item):
+        if item is None or item.parent() is not None:
+            return
+        try:
+            page = int(item.data(0, _USER) or 0)
+        except (TypeError, ValueError):
+            return
+        if page <= 0:
+            return
+        if self._scheduler.request_full(page - 1):
+            self._submit_available()
 
     def _on_target_changed(self, combo, item, index):
         if combo.signalsBlocked() or self._selecting:
@@ -1418,7 +1472,9 @@ class AnalysisPanel(QDockWidget):
         return tid, False, True
 
     def _reconcile_document_target(self, xref):
-        if not getattr(self, "_bulk_active", False):
+        # Default policy is Recommended (per image). Keep applying it after
+        # a cheap first pass is upgraded, unless the user picked by hand.
+        if not getattr(self, "_bulk_active", False) and self.document_target() != "recommended":
             return
         try:
             xref = int(xref)
@@ -1630,7 +1686,7 @@ class AnalysisPanel(QDockWidget):
                     continue
                 combo.setItemText(index, _candidate_label(cand, im, self.error_threshold()))
                 self._style_combo_row(combo, index, cand, im)
-            chosen = im.get("chosen_target") or im.get("target")
+            chosen = self._intended_choice(im)
             index = combo.findData(chosen)
             if index >= 0 and combo.currentIndex() != index:
                 combo.setCurrentIndex(index)
@@ -1949,10 +2005,34 @@ def _candidate_label(cand, image=None, limit=None):
     return "  ".join(bits)
 
 
+def _page_target_tip(page):
+    """What the Target column means on a page row."""
+    token = (page or {}).get("target") or ""
+    scan = (page or {}).get("scan") or ""
+    bits = [
+        "This is a label for the page as a whole, not the storage format of one image."
+    ]
+    if token == "color":
+        bits.append("color: the page is treated as having color.")
+    elif token == "bw-1":
+        bits.append("bw-1: the page is black and white (1 bit).")
+    elif str(token).startswith("gray-"):
+        bits.append("%s: the page is gray, with this suggested bit depth." % token)
+    elif token:
+        bits.append("The current page label is %s." % token)
+    if scan == "cheap":
+        bits.append("A first, quick pass. A fuller analysis may change this, and the image dropdowns, when that page is finished.")
+    elif scan == "full":
+        bits.append("Full analysis of this page is done. Each image dropdown defaults to the smallest safe target unless you picked one.")
+    bits.append("On an image row, the dropdown is what Save writes. keep means leave the original stream unchanged.")
+    return " ".join(bits)
+
+
 def _candidate_tip(cand, image=None, limit=None):
     shown = _limit_text(limit)
     if cand.get("id") == "keep":
-        return "Original encoding, mean error 0. " + _candidate_label(cand, image, limit)
+        return ("keep: leave the original stream unchanged on Save. "
+                "Mean error 0. " + _candidate_label(cand, image, limit))
     if cand.get("note_detail"):
         return cand.get("note_detail")
     if cand.get("note"):
@@ -1961,9 +2041,11 @@ def _candidate_tip(cand, image=None, limit=None):
         return "measuring… means the size and error are still being computed."
     if cand.get("over"):
         return ("Orange because %s. The limit is the mean and the 99.5th percentile "
-                "of absolute error, not the single worst pixel. You can still choose it."
+                "of absolute error, not the single worst pixel. You can still choose it. "
+                "If you do, this is the storage format written on Save."
                 % _over_phrase(cand, limit))
-    return _candidate_label(cand, image, limit)
+    return ("This is the storage format written on Save if you choose it. "
+            + _candidate_label(cand, image, limit))
 
 
 def _refresh_open_popup(combo):

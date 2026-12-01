@@ -1526,3 +1526,112 @@ def test_document_target_applies_and_falls_back(window, tmp_path, qapp):
     qapp.processEvents()
     assert panel._find_image(color_im["xref"])["chosen_target"] == color_rec
     assert panel.document_target() == "recommended"
+
+
+
+def _image_for_combo(page, xref, recommended, chosen, candidates, scan="full"):
+    return {
+        "xref": xref, "page": page, "pages": [page], "share_key": "x%s" % xref,
+        "detail": "xref %s" % xref, "target": chosen, "chosen_target": chosen,
+        "recommended_target": recommended, "target_text": recommended,
+        "bytes": 2000, "filter_name": "DCT",
+        "candidates": candidates,
+        "scan": scan,
+    }
+
+
+def test_combo_follows_recommended_after_full_analysis(window, qapp):
+    """Cheap keep is replaced by the smallest safe target once full analysis arrives."""
+    w = window
+    w.show()
+    qapp.processEvents()
+    w.actionAnalysis.setChecked(True)
+    panel = w.analysisPanel
+    keep = {"id": "keep", "label": "keep", "over": False, "error_mae": 0, "est_bytes": 2000}
+    cheap = _image_for_combo(2, 39, "keep", "keep", [keep], scan="cheap")
+    panel.begin(2)
+    panel.add_page({
+        "page": 2, "label": "COLOR", "target": "color", "scan": "cheap",
+        "images": [cheap], "image_count": 1, "blocker_count": 0,
+        "image_bytes": 2000, "image_est": 2000, "savings_pct": 0,
+    })
+    qapp.processEvents()
+    row = panel._row_for_page(2)
+    child = row.child(0)
+    combo = panel.target_combo(child)
+    assert combo is not None
+    assert combo.currentData() == "keep"
+    header = panel.tree.headerItem().toolTip(2)
+    assert "Save" in header
+    assert "Recommended" in header
+    assert "keep" in header.lower()
+    assert "orange" in header.lower()
+    assert "page as a whole" in (row.toolTip(2) or "").lower() or "color" in (row.toolTip(2) or "").lower()
+
+    full_cands = [
+        {"id": "1bpp", "label": "1ch 1bpp", "over": False, "error_mae": 1.5,
+         "error_p995": 80, "error_max": 130, "est_bytes": 400, "savings_pct": 80, "codec": "CCITT"},
+        {"id": "gray-8", "label": "1ch 8bpp", "over": False, "error_mae": 0,
+         "error_p995": 0, "error_max": 0, "est_bytes": 800, "savings_pct": 60, "codec": "Flate"},
+        {"id": "keep", "label": "keep", "over": False, "error_mae": 0, "est_bytes": 2000},
+    ]
+    full = _image_for_combo(2, 39, "1bpp", "1bpp", full_cands, scan="full")
+    panel.add_page({
+        "page": 2, "label": "GRAY", "target": "gray-8", "scan": "full",
+        "images": [full], "image_count": 1, "blocker_count": 0,
+        "image_bytes": 2000, "image_est": 400, "savings_pct": 80,
+    })
+    qapp.processEvents()
+    row = panel._row_for_page(2)
+    child = row.child(0)
+    combo = panel.target_combo(child)
+    assert combo is not None
+    assert combo.currentData() == "1bpp"
+    # Item tooltips mention Save / size / error.
+    keep_i = combo.findData("keep")
+    one_i = combo.findData("1bpp")
+    try:
+        role = __import__("krop.qt", fromlist=["Qt"]).Qt.ItemDataRole.ToolTipRole
+    except AttributeError:
+        role = __import__("krop.qt", fromlist=["Qt"]).Qt.ToolTipRole
+    keep_tip = combo.itemData(keep_i, role) or ""
+    one_tip = combo.itemData(one_i, role) or combo.toolTip() or ""
+    assert "keep" in keep_tip.lower() and ("Save" in keep_tip or "unchanged" in keep_tip.lower())
+    assert "mae" in one_tip.lower() or "Save" in one_tip or "%" in one_tip
+
+    # A manual pick is kept when analysis is refreshed.
+    panel._choose(39, "x39", "keep", source="user")
+    qapp.processEvents()
+    panel.add_page({
+        "page": 2, "label": "GRAY", "target": "gray-8", "scan": "full",
+        "images": [full], "image_count": 1, "blocker_count": 0,
+        "image_bytes": 2000, "image_est": 400, "savings_pct": 80,
+    })
+    qapp.processEvents()
+    combo = panel.target_combo(panel._row_for_page(2).child(0))
+    assert combo.currentData() == "keep"
+
+
+def test_measure_error_does_not_fail_the_document(window, qapp):
+    w = window
+    w.actionAnalysis.setChecked(True)
+    panel = w.analysisPanel
+    panel.begin(1)
+    panel.add_page({
+        "page": 1, "label": "COLOR", "target": "color", "scan": "full",
+        "images": [_image_for_combo(1, 20, "keep", "keep", [
+            {"id": "keep", "label": "keep", "over": False, "est_bytes": 1000},
+            {"id": "gray-jpeg-85", "label": "gray jpeg", "pending": True, "over": False},
+        ])],
+        "image_count": 1, "blocker_count": 0, "image_bytes": 1000,
+        "image_est": 1000, "savings_pct": 0,
+    })
+    qapp.processEvents()
+    panel._on_work({
+        "payload": {"kind": "measure", "xref": 20, "target": "gray-jpeg-85",
+                    "gen": panel._ladder_gen, "page": 0},
+        "result": None,
+        "error": OSError("image file is truncated (5 bytes not processed)"),
+    })
+    qapp.processEvents()
+    assert not getattr(panel, "_failed", False)

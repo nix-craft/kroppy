@@ -35,6 +35,7 @@ class Scheduler(object):
         self.jobs = {}
         self.scanned = {}
         self.queued_pages = set()
+        self.prefer_full = set()
         self.running_tier = None
         self.running_page = None
         self.p3_running = 0
@@ -48,6 +49,7 @@ class Scheduler(object):
             self.jobs.clear()
             self.scanned.clear()
             self.queued_pages.clear()
+            self.prefer_full = set()
             self.urgent = None
             self.idle_at = _now()
             self.running_tier = None
@@ -100,6 +102,17 @@ class Scheduler(object):
         with self._lock:
             self.scanned[int(index)] = mode
             self.queued_pages.discard(int(index))
+            if mode == "full":
+                self.prefer_full.discard(int(index))
+
+    def request_full(self, index):
+        """Finish this page even if a cheap first pass already ran."""
+        with self._lock:
+            index = int(index)
+            if self.scanned.get(index) == "full" or index in self.queued_pages:
+                return False
+            self.prefer_full.add(index)
+            return True
 
     def note_not_queued(self, index):
         with self._lock:
@@ -181,6 +194,10 @@ class Scheduler(object):
         focus = self.focus
         if self.page_count <= 0:
             return None
+        # A twistie the user just opened, or any page already asked to finish.
+        for index in list(self.prefer_full):
+            if self.scanned.get(index) != "full" and index not in self.queued_pages:
+                return (index, "full")
         if self.scanned.get(focus) != "full" and focus not in self.queued_pages:
             return (focus, "full")
         if any(self._tier_unlocked(job, now) in (P0, P1, P2) for job in self.jobs.values()):
@@ -192,9 +209,17 @@ class Scheduler(object):
         for index in page_visit_order(self.page_count, focus):
             if index == focus:
                 continue
-            if index in self.scanned or index in self.queued_pages:
+            if index in self.queued_pages:
                 continue
-            return (index, "cheap")
+            if index not in self.scanned:
+                return (index, "cheap")
+        for index in page_visit_order(self.page_count, focus):
+            if index == focus:
+                continue
+            if index in self.queued_pages:
+                continue
+            if self.scanned.get(index) == "cheap":
+                return (index, "full")
         return None
 
     def next_page_to_submit(self, now=None):

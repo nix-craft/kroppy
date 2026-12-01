@@ -222,3 +222,39 @@ def test_scheduler_reports_page_scan_states():
     sched.mark_scanned(2, "error")
     sched.clear_running()
     assert sched.page_scan_states() == ["done", "queued", "failed"]
+
+
+def test_cheap_pages_are_upgraded_to_full_when_idle_or_requested():
+    from krop.scheduler import Scheduler
+    sched = Scheduler(idle_delay=1.5)
+    sched.configure(4, 0)
+    opened = sched.idle_at
+    assert sched.claim_next_page("/tmp/doc.pdf", 4.0, 1, opened) == ("page", 0)
+    sched.pop(opened)
+    sched.mark_scanned(0, "full")
+    later = opened + 2
+    # Unseen neighbours are cheap first, then those cheap pages are upgraded.
+    for _ in range(3):
+        nxt = sched.next_page_to_submit(later)
+        assert nxt is not None and nxt[1] == "cheap"
+        key = sched.claim_next_page("/tmp/doc.pdf", 4.0, 1, later)
+        sched.pop(later)
+        sched.mark_scanned(key[1], "cheap")
+    nxt = sched.next_page_to_submit(later)
+    assert nxt is not None and nxt[1] == "full"
+    assert nxt[0] in (1, 2, 3)
+
+    # Expanding a twistie requests a full pass immediately, even during the idle gap.
+    sched = Scheduler(idle_delay=1.5)
+    sched.configure(3, 0)
+    opened = sched.idle_at
+    sched.claim_next_page("/tmp/doc.pdf", 4.0, 1, opened)
+    sched.pop(opened)
+    sched.mark_scanned(0, "full")
+    later = opened + 2
+    key = sched.claim_next_page("/tmp/doc.pdf", 4.0, 1, later)
+    sched.pop(later)
+    sched.mark_scanned(key[1], "cheap")
+    assert sched.next_page_to_submit(opened) is None
+    assert sched.request_full(key[1]) is True
+    assert sched.next_page_to_submit(opened) == (key[1], "full")

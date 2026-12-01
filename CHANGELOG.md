@@ -4,6 +4,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** With Recommended (per image), each image's target dropdown shows that image's smallest safe encoding. After the cheap first pass, a full analysis (when you open the page's twistie, when the page is on screen, or in the background once idle) updates the dropdown unless you picked a target by hand.
 - **Fix:** Converting a JPEG to gray no longer pipes the bytes through jpegtran's stdin/stdout, which some wrappers truncate, and a truncated or unreadable JPEG is skipped instead of failing the whole analysis.
 
 - **Feature:** After the first Trim, the Trim Margins buttons and menu items say ReTrim, unless Re-detect margins is checked, in which case they stay Trim. Opening a new document restores Trim.
