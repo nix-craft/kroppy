@@ -849,7 +849,7 @@ class MainWindow(QMainWindow):
         """Default the left settings tabs to their text plus a small margin, and allow shrinking."""
         from krop.wrapctrl import (
             LeftPane, enable_group_shrink, enable_wrapping,
-            preferred_left_panel_width,
+            preferred_left_panel_width, wrap_tab_pages_for_scroll,
         )
         tab = self.ui.tabWidget
         try:
@@ -891,7 +891,10 @@ class MainWindow(QMainWindow):
             page.setSizePolicy(Preferred, Expanding)
         tab.setMinimumWidth(0)
         tab.setSizePolicy(Ignored, Expanding)
+        wrap_tab_pages_for_scroll(tab)
         tab.updateGeometry()
+        # Content pages scroll; do not let their size hint block a short screen.
+        self.setMinimumSize(400, 300)
         splitter = self.ui.splitter
         if splitter.widget(0) is tab:
             tab.setParent(None)
@@ -934,6 +937,18 @@ class MainWindow(QMainWindow):
         from krop.wrapctrl import fit_window_to_screen
         fit_window_to_screen(self)
         self._apply_left_panel_startup_width()
+        # restoreGeometry can be applied by Qt after this handler on macOS,
+        # so clamp again once the window is realized and the frame exists.
+        if not getattr(self, "_screen_fit_queued", False):
+            self._screen_fit_queued = True
+            QTimer.singleShot(0, self._apply_startup_screen_fit)
+
+    def _apply_startup_screen_fit(self):
+        from krop.wrapctrl import fit_window_to_screen
+        fit_window_to_screen(self)
+        if not getattr(self, "_screen_fit_retry", False):
+            self._screen_fit_retry = True
+            QTimer.singleShot(0, self._apply_startup_screen_fit)
 
     def slotSplitterMoved(self, pos, idx):
         self.slotFitInView(self.ui.actionFitInView.isChecked())

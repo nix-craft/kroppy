@@ -8,7 +8,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 - **Fix:** Merge identical images no longer overlaps the Extra operations group title.
 
-- **Fix:** Before the window is shown, kroppy reads the available geometry of the screen it will open on and shrinks or moves a saved size so the window fits on screen.
+- **Fix:** Before the window is shown, kroppy reads the available geometry of the screen it will open on and shrinks or moves a saved size so the window fits on screen. The left settings pages scroll if the window is shorter than their content.
 
 - **Feature:** The control socket layout command reports window and screen geometry, splitter sizes, the left panel's needed versus actual width, and each label's wrap, clip, and overlap state.
 

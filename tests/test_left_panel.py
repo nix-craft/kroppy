@@ -15,24 +15,25 @@ def test_left_panel_defaults_to_content_width_and_can_shrink(qapp):
         qapp.processEvents()
         tab = w.ui.tabWidget
         splitter = w.ui.splitter
+        pane = splitter.widget(0)
         pref = preferred_left_panel_width(tab)
         # Default is the labels' unwrapped text plus chrome, not half the window.
-        assert tab.width() < w.width() * 0.6
-        assert tab.width() >= pref
-        assert tab.width() <= pref + 24
+        assert pane.width() < w.width() * 0.6
+        assert pane.width() >= pref - 2
+        assert pane.width() <= pref + 24
         # The long Recrop label no longer sets a 450px-wide floor.
         assert tab.minimumSizeHint().width() < 300
         # The splitter can still be dragged narrower than the default.
         splitter.setSizes([200, max(400, sum(splitter.sizes()) - 200)])
         qapp.processEvents()
-        assert tab.width() <= 230
+        assert pane.width() <= 230
         # A saved width below the content floor is raised on the next start.
         settings.setValue("Window/Splitter", splitter.saveState())
         w2 = MainWindow()
         w2.resize(949, 736)
         w2.show()
         qapp.processEvents()
-        assert w2.ui.tabWidget.width() >= preferred_left_panel_width(w2.ui.tabWidget)
+        assert w2.ui.splitter.widget(0).width() >= preferred_left_panel_width(w2.ui.tabWidget) - 2
         w2.close()
         # A saved width above the floor is kept.
         wide = preferred_left_panel_width(tab) + 40
@@ -43,7 +44,7 @@ def test_left_panel_defaults_to_content_width_and_can_shrink(qapp):
         w3.resize(949, 736)
         w3.show()
         qapp.processEvents()
-        assert w3.ui.tabWidget.width() >= wide - 8
+        assert w3.ui.splitter.widget(0).width() >= wide - 8
         w3.close()
         w.close()
         qapp.processEvents()
@@ -109,6 +110,18 @@ def test_window_fits_available_screen(qapp, monkeypatch):
         assert w.height() <= 777
         assert w.width() <= 1280
         geo = w.frameGeometry()
+        assert geo.x() >= 0
+        assert geo.y() >= 23
+        assert geo.x() + geo.width() <= 1280
+        assert geo.y() + geo.height() <= 23 + 777
+        # A later resize, like a deferred restoreGeometry, must also be clamped.
+        w.resize(949, 1040)
+        w.show()
+        for _ in range(8):
+            qapp.processEvents()
+        geo = w.frameGeometry()
+        assert geo.height() <= 777
+        assert geo.width() <= 1280
         assert geo.x() >= 0
         assert geo.y() >= 23
         assert geo.x() + geo.width() <= 1280

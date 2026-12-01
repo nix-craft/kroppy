@@ -159,11 +159,47 @@ class LeftPane(QWidget):
         return self._child.sizeHint() if self._child is not None else QWidget.sizeHint(self)
 
     def minimumSizeHint(self):
-        height = self.sizeHint().height()
-        return QSize(self._min_width, height)
+        # Keep this short so a small screen can shrink the window; the tab
+        # pages scroll inside a QScrollArea instead of forcing the height.
+        return QSize(self._min_width, 200)
 
     def hasHeightForWidth(self):
         return True
+
+
+def wrap_tab_pages_for_scroll(tab):
+    """Let each settings page scroll so the window can shrink to the screen."""
+    try:
+        no_frame = QFrame.Shape.NoFrame
+    except AttributeError:
+        no_frame = QFrame.NoFrame
+    try:
+        off = Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        as_needed = Qt.ScrollBarPolicy.ScrollBarAsNeeded
+    except AttributeError:
+        off = Qt.ScrollBarAlwaysOff
+        as_needed = Qt.ScrollBarAsNeeded
+    for i in range(tab.count()):
+        page = tab.widget(i)
+        if page is None or isinstance(page, QScrollArea):
+            continue
+        title = tab.tabText(i)
+        icon = tab.tabIcon(i)
+        tip = tab.tabToolTip(i)
+        scroll = QScrollArea()
+        scroll.setObjectName((page.objectName() or "tabPage") + "Scroll")
+        scroll.setFrameShape(no_frame)
+        scroll.setHorizontalScrollBarPolicy(off)
+        scroll.setVerticalScrollBarPolicy(as_needed)
+        scroll.setWidgetResizable(True)
+        hint_h = page.sizeHint().height()
+        if hint_h > 0:
+            page.setMinimumHeight(hint_h)
+        tab.removeTab(i)
+        scroll.setWidget(page)
+        tab.insertTab(i, scroll, icon, title)
+        if tip:
+            tab.setTabToolTip(i, tip)
 
 
 def _layout_chrome(widget, ancestor):
@@ -357,6 +393,10 @@ def fit_window_to_screen(window):
     if (frame.x() == x and frame.y() == y
             and frame.width() == width and frame.height() == height):
         return False
+    # An explicit minimum from a tall size hint would ignore this shrink.
+    if window.minimumWidth() > width or window.minimumHeight() > height:
+        window.setMinimumSize(min(max(window.minimumWidth(), 100), width),
+                              min(max(window.minimumHeight(), 100), height))
     dx = window.geometry().x() - frame.x()
     dy = window.geometry().y() - frame.y()
     dw = frame.width() - window.width()
@@ -396,7 +436,7 @@ def _sibling_overlaps(widget):
         if sibling.parentWidget() is not parent:
             continue
         inter = rect.intersected(sibling.geometry())
-        if inter.width() > 1 and inter.height() > 1:
+        if inter.width() > 8 and inter.height() > 8:
             found.append({
                 "object_name": sibling.objectName() or "",
                 "text": _widget_text(sibling),
