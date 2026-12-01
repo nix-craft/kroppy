@@ -6,6 +6,7 @@ from krop.changelog import (
     dates_newest_first,
     find_changelog,
     format_date,
+    iter_entries,
     load_changelog_html,
     parse_changelog,
     read_changelog,
@@ -18,23 +19,37 @@ def test_changelog_file_is_in_the_repo():
     assert os.path.basename(path) == "CHANGELOG.md"
 
 
-def test_changelog_is_grouped_by_date_newest_first():
-    days = parse_changelog(read_changelog())
+def test_changelog_is_one_newest_first_list():
+    text = read_changelog()
+    days = parse_changelog(text)
     assert days, "changelog has no dated entries"
     assert dates_newest_first(days)
     assert days[0]["date"] >= "2026-12-01"
     assert days[-1]["date"] == "2026-11-03"
-    assert any("Trim Margins on all pages" in item for item in days[-1]["features"])
-    latest = " ".join(days[0]["fixes"] + days[0]["features"]).lower()
+    assert "### Features" not in text
+    assert "### Bug Fixes" not in text
+    entries = iter_entries(days)
+    assert entries
+    assert all(item["kind"] in ("feature", "fix") for item in entries)
+    assert all(item["text"] for item in entries)
+    assert any("Trim Margins on all pages" in item["text"] for item in entries if item["date"] == "2026-11-03")
+    latest = " ".join(item["text"] for item in days[0]["entries"]).lower()
     assert "skip" in latest and "re-detect" in latest
-    kinds = []
-    for day in days:
-        if day["features"]:
-            kinds.append("features")
-        if day["fixes"]:
-            kinds.append("fixes")
-    assert "features" in kinds and "fixes" in kinds
-    blob = read_changelog().lower()
+    kinds = [item["kind"] for item in entries]
+    assert "feature" in kinds and "fix" in kinds
+    # Features and fixes are intermixed, not split into type sections.
+    first_mixed_day = next(
+        day for day in days
+        if any(e["kind"] == "feature" for e in day["entries"])
+        and any(e["kind"] == "fix" for e in day["entries"])
+    )
+    kinds_in_day = [e["kind"] for e in first_mixed_day["entries"]]
+    first_fix = kinds_in_day.index("fix")
+    first_feature = kinds_in_day.index("feature")
+    last_feature = len(kinds_in_day) - 1 - kinds_in_day[::-1].index("feature")
+    last_fix = len(kinds_in_day) - 1 - kinds_in_day[::-1].index("fix")
+    assert first_fix < last_feature or first_feature < last_fix
+    blob = text.lower()
     assert "grokbot" not in blob
     assert "cursor agent" not in blob
 
@@ -45,8 +60,10 @@ def test_changelog_html_uses_plain_dates():
     assert format_date("2026-12-01") == "1 December 2026"
     assert "1 December 2026" in html
     assert "3 November 2026" in html
-    assert "<b>Features</b>" in html
-    assert "<b>Bug Fixes</b>" in html
+    assert "<b>Feature:</b>" in html
+    assert "<b>Fix:</b>" in html
+    assert "<b>Features</b>" not in html
+    assert "<b>Bug Fixes</b>" not in html
 
 
 def test_help_menu_has_view_changelog(window):
@@ -80,6 +97,7 @@ def test_view_changelog_dialog_shows_entries(window, qapp):
     assert seen, "Changelog dialog did not appear"
     text = seen[0]
     assert "1 December 2026" in text
-    assert re.search(r"Features", text)
-    assert re.search(r"Bug Fixes", text)
+    assert re.search(r"Feature:", text)
+    assert re.search(r"Fix:", text)
+    assert "Bug Fixes" not in text
     assert "skip" in text.lower()

@@ -5,8 +5,10 @@ import re
 import sys
 
 DATE_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$")
-SECTION_RE = re.compile(r"^###\s+(Features|Bug Fixes)\s*$")
-ITEM_RE = re.compile(r"^-\s+(.*)$")
+ITEM_RE = re.compile(
+    r"^-\s+\*\*(Feature|Fix):?\*\*:?\s+(.*)$",
+    re.IGNORECASE,
+)
 BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 CODE_RE = re.compile(r"`([^`]+)`")
 
@@ -44,32 +46,39 @@ def read_changelog(path=None):
 
 
 def parse_changelog(text):
-    """Parse the dated Features / Bug Fixes file into a list of days.
+    """Parse dated, tagged entries into a list of days, newest first.
 
-    Each day is ``{"date": "YYYY-MM-DD", "features": [...], "fixes": [...]}``.
+    Each day is ``{"date": "YYYY-MM-DD", "entries": [{"kind", "text"}, ...]}``.
+    Kind is ``feature`` or ``fix``. Entries stay in file order.
     """
     days = []
     current = None
-    section = None
     for raw in text.splitlines():
         line = raw.rstrip()
         match = DATE_RE.match(line)
         if match:
-            current = {"date": match.group(1), "features": [], "fixes": []}
+            current = {"date": match.group(1), "entries": []}
             days.append(current)
-            section = None
-            continue
-        match = SECTION_RE.match(line)
-        if match and current is not None:
-            section = "features" if match.group(1) == "Features" else "fixes"
             continue
         match = ITEM_RE.match(line)
-        if match and current is not None and section:
-            current[section].append(match.group(1).strip())
+        if match and current is not None:
+            kind = match.group(1).lower()
+            current["entries"].append({"kind": kind, "text": match.group(2).strip()})
             continue
-        if line.startswith(" ") and current is not None and section and current[section]:
-            current[section][-1] += " " + line.strip()
+        if line.startswith(" ") and current is not None and current["entries"]:
+            current["entries"][-1]["text"] += " " + line.strip()
     return days
+
+
+def iter_entries(days):
+    """Flatten days into a single newest-first list of tagged entries."""
+    items = []
+    for day in days:
+        for entry in day.get("entries") or []:
+            item = dict(entry)
+            item["date"] = day["date"]
+            items.append(item)
+    return items
 
 
 def dates_newest_first(days):
@@ -107,19 +116,17 @@ def _inline_html(text):
 
 
 def changelog_to_html(days, title="kroppy Changelog"):
-    """Simple HTML for a QTextBrowser, newest date first."""
+    """Simple HTML for a QTextBrowser: one newest-first list, Feature/Fix inline."""
     parts = ["<h2>%s</h2>" % _escape(title)]
     for day in days:
         parts.append("<h3>%s</h3>" % _escape(format_date(day["date"])))
-        for heading, key in (("Features", "features"), ("Bug Fixes", "fixes")):
-            items = day.get(key) or []
-            if not items:
-                continue
-            parts.append("<p><b>%s</b></p>" % heading)
-            parts.append("<ul>")
-            for item in items:
-                parts.append("<li>%s</li>" % _inline_html(item))
-            parts.append("</ul>")
+        parts.append("<ul>")
+        for entry in day.get("entries") or []:
+            tag = "Feature" if entry.get("kind") == "feature" else "Fix"
+            parts.append(
+                "<li><b>%s:</b> %s</li>" % (tag, _inline_html(entry.get("text") or ""))
+            )
+        parts.append("</ul>")
     return "\n".join(parts)
 
 
