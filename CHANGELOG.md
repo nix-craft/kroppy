@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** Converting a JPEG to gray no longer pipes the bytes through jpegtran's stdin/stdout, which some wrappers truncate, and a truncated or unreadable JPEG is skipped instead of failing the whole analysis.
+
 - **Feature:** After the first Trim, the Trim Margins buttons and menu items say ReTrim, unless Re-detect margins is checked, in which case they stay Trim. Opening a new document restores Trim.
 - **Fix:** 1bpp and JBIG2 of an already-near-binary scan are judged on mean error only, so antialiased scanner edges no longer paint the row orange when the mean is under the limit. Analysis also stops treating a candidate's maximum error as a hard gate, which had marked otherwise-fine gray-4 rows over the limit.
 - **Feature:** The Analysis panel has a document-wide target under the mean-error row. Picking one applies it to every image; a target that is over the error limit or unavailable for an image falls back to that image's recommended target. Recommended (per image) still picks the smallest safe target for each image.

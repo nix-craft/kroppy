@@ -301,3 +301,32 @@ def test_dedup_merges_identical_images(tmp_path):
     assert after.pages[0].Resources.XObject.Im0.ColorSpace == N.DeviceGray
     assert len(after.pages[0].Resources.XObject.Im0.read_raw_bytes()) == len(blob["data"])
     a.close()
+
+
+def test_truncated_jpegtran_output_is_skipped(monkeypatch):
+    """A jpegtran pipe that drops the EOI must not raise into the worker."""
+    from krop.desky import encode_gray_jpeg, jpeg_is_complete, jpegtran_grayscale
+
+    assert jpeg_is_complete(b"\xff\xd8\x00\x01\xff\xd9")
+    assert not jpeg_is_complete(b"\xff\xd8\x00\x01")
+    assert not jpeg_is_complete(b"")
+
+    truncated = b"\xff\xd8" + b"\x00" * 200  # SOI, no EOI — as a cut-off pipe would be
+    monkeypatch.setattr("krop.desky.jpegtran_grayscale", lambda raw: truncated)
+    arr = np.full((24, 24, 3), 128, np.uint8)
+    blob = encode_gray_jpeg(arr, raw_jpeg=b"\xff\xd8\xff\xd9", dct_tol=2, max_err=4)
+    assert blob is None
+
+    # The helper itself also rejects an incomplete file written by a fake tool.
+    def fake_run(cmd, **kwargs):
+        class R:
+            returncode = 0
+            stdout = b""
+            stderr = b""
+        dst = cmd[cmd.index("-outfile") + 1]
+        open(dst, "wb").write(truncated)
+        return R()
+    monkeypatch.setattr("krop.desky.jpegtran_grayscale", jpegtran_grayscale)
+    monkeypatch.setattr("krop.desky.subprocess.run", fake_run)
+    monkeypatch.setattr("krop.desky._jpegtran_tool", lambda: "jpegtran")
+    assert jpegtran_grayscale(b"\xff\xd8\xff\xd9") is None

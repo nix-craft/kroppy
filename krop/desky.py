@@ -419,16 +419,57 @@ def encode_indexed(arr, n, min_frac=1e-4, max_err=None, level=9):
         p995=p995, flate_raw=raw, flate_level=int(level))
 
 
+def jpeg_is_complete(data):
+    """True when data looks like a finished JPEG (SOI and EOI markers)."""
+    if not data or len(data) < 4:
+        return False
+    if data[:2] != b"\xff\xd8":
+        return False
+    return data.rfind(b"\xff\xd9") >= 2
+
+
+def _jpegtran_tool():
+    return shutil.which("jpegtran")
+
+
 def jpegtran_grayscale(raw):
-    """pdf-to-gray.py DCT path: jpegtran -grayscale -copy none."""
-    if not raw or not shutil.which("jpegtran"):
+    """pdf-to-gray.py DCT path: jpegtran -grayscale -copy none.
+
+    Input and output go through files, not a pipe. Piping a large JPEG
+    through a wrapper (for example ``podman exec -i``) can truncate
+    stdout and leave a JPEG with no EOI.
+    """
+    tool = _jpegtran_tool()
+    if not raw or not tool:
         return None
-    proc = subprocess.run(
-        ["jpegtran", "-grayscale", "-copy", "none"],
-        input=bytes(raw), check=False, capture_output=True)
-    if proc.returncode != 0 or not proc.stdout:
+    tmp = tempfile.mkdtemp(prefix="kroppy-jpegtran-")
+    try:
+        src = os.path.join(tmp, "in.jpg")
+        dst = os.path.join(tmp, "out.jpg")
+        with open(src, "wb") as fh:
+            fh.write(bytes(raw))
+        proc = subprocess.run(
+            [tool, "-grayscale", "-copy", "none", "-outfile", dst, src],
+            check=False, capture_output=True)
+        if proc.returncode != 0 or not os.path.isfile(dst):
+            return None
+        with open(dst, "rb") as fh:
+            out = fh.read()
+    except OSError:
         return None
-    return proc.stdout
+    finally:
+        for name in ("in.jpg", "out.jpg"):
+            try:
+                os.remove(os.path.join(tmp, name))
+            except OSError:
+                pass
+        try:
+            os.rmdir(tmp)
+        except OSError:
+            pass
+    if not jpeg_is_complete(out):
+        return None
+    return out
 
 
 def encode_gray_jpeg(arr, raw_jpeg=None, dct_tol=2, max_err=None):
@@ -440,9 +481,16 @@ def encode_gray_jpeg(arr, raw_jpeg=None, dct_tol=2, max_err=None):
     if chroma > int(dct_tol):
         return None
     gj = jpegtran_grayscale(raw_jpeg) if raw_jpeg else None
-    if not gj:
+    if not gj or not jpeg_is_complete(gj):
         return None
-    g = np.asarray(Image.open(io.BytesIO(gj)))
+    try:
+        im = Image.open(io.BytesIO(gj))
+        im.load()
+        g = np.asarray(im)
+    except Exception:
+        # A truncated or otherwise unreadable jpegtran output is not a
+        # usable candidate. Never raise into the analysis worker.
+        return None
     if g.shape[:2] != rgb.shape[:2]:
         return None
     ref = rgb[..., 1] if rgb.shape[2] == 3 else rgb[..., 0]
@@ -737,8 +785,14 @@ def jpegtran_crop(payload, width, height, top, left):
             os.rmdir(tmp)
         except OSError:
             pass
+    if not jpeg_is_complete(out):
+        raise Unsupported("jpegtran wrote a truncated JPEG")
     from PIL import Image
-    im = Image.open(io.BytesIO(out))
+    try:
+        im = Image.open(io.BytesIO(out))
+        im.load()
+    except Exception as exc:
+        raise Unsupported("jpegtran output could not be read: %s" % exc)
     return out, im.size[0], im.size[1]
 
 
