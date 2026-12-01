@@ -4,6 +4,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Feature:** The Analysis Target column header, page-row Target cells, and each image's target dropdown have tooltips that explain what is shown: the page-level label versus the storage format written on Save, that Recommended is the smallest safe choice, that keep leaves the original stream unchanged, and that orange means the choice is over the error limit.
 - **Fix:** With Recommended (per image), each image's target dropdown shows that image's smallest safe encoding. After the cheap first pass, a full analysis (when you open the page's twistie, when the page is on screen, or in the background once idle) updates the dropdown unless you picked a target by hand.
 - **Fix:** Converting a JPEG to gray no longer pipes the bytes through jpegtran's stdin/stdout, which some wrappers truncate, and a truncated or unreadable JPEG is skipped instead of failing the whole analysis.
 
