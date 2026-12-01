@@ -16,6 +16,8 @@ def test_left_panel_defaults_to_content_width_and_can_shrink(qapp):
         tab = w.ui.tabWidget
         splitter = w.ui.splitter
         pane = splitter.widget(0)
+        assert tab.currentIndex() == 0
+        assert tab.tabText(0) == "Basic"
         pref = preferred_left_panel_width(tab)
         # Default is the labels' unwrapped text plus chrome, not half the window.
         assert pane.width() < w.width() * 0.6

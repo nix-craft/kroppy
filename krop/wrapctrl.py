@@ -169,6 +169,7 @@ class LeftPane(QWidget):
 
 def wrap_tab_pages_for_scroll(tab):
     """Let each settings page scroll so the window can shrink to the screen."""
+    current = tab.currentIndex()
     try:
         no_frame = QFrame.Shape.NoFrame
     except AttributeError:
@@ -200,6 +201,8 @@ def wrap_tab_pages_for_scroll(tab):
         tab.insertTab(i, scroll, icon, title)
         if tip:
             tab.setTabToolTip(i, tip)
+    if 0 <= current < tab.count():
+        tab.setCurrentIndex(current)
 
 
 def _layout_chrome(widget, ancestor):
@@ -541,6 +544,8 @@ def left_panel_layout_report(window):
             "needed": int(pref),
             "actual": actual_panel,
             "tab": int(tab.width()),
+            "tab_index": int(tab.currentIndex()),
+            "tab_name": tab.tabText(tab.currentIndex()) if tab.count() else "",
         },
         "controls": controls,
         "overlaps": all_overlaps,
