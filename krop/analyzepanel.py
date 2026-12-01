@@ -585,7 +585,10 @@ class AnalysisPanel(QDockWidget):
             other = "idle"
         else:
             other = "done"
-        line = "page %d: %d/%d images ready; other pages: %s" % (page, ready, len(images), other)
+        if rec is not None and not images:
+            line = "page %d: No images on this page — nothing to reduce; other pages: %s" % (page, other)
+        else:
+            line = "page %d: %d/%d images ready; other pages: %s" % (page, ready, len(images), other)
         if getattr(self, "_finalized", False) or getattr(self, "_failed", False):
             return
         self.summary.setText(line)
@@ -945,11 +948,22 @@ class AnalysisPanel(QDockWidget):
             pct_s = ", %.0f%% smaller" % pct
         else:
             pct_s = ""
-        self.summary.setText(
+        text = (
             "Document: %s → %s%s. %d page(s), %d image(s), %d duplicate(s), %d blocker(s). %s → %s%s."
             % (s.get("label"), s.get("target"), bpp, s.get("pages") or 0, s.get("images") or 0,
                s.get("duplicates") or 0, s.get("blocker_count") or 0,
                _fmt_bytes(s.get("image_bytes")), _fmt_bytes(s.get("est_bytes")), pct_s))
+        empty = int(s.get("pages_without_images") or 0)
+        if empty:
+            numbers = s.get("pages_without_images_list") or []
+            listed = ", ".join(str(n) for n in numbers[:12])
+            if len(numbers) > 12:
+                listed += ", …"
+            if listed:
+                text += " %d page(s) with no images: %s." % (empty, listed)
+            else:
+                text += " %d page(s) with no images." % empty
+        self.summary.setText(text)
 
     def error_threshold(self):
         return float(self.errorBox.value())
@@ -1063,6 +1077,12 @@ class AnalysisPanel(QDockWidget):
             self._paint_image(child, im)
             row.addChild(child)
             self._install_combo(child, im)
+        if not images:
+            from krop.analyze import NO_IMAGES_NOTE
+            child = QTreeWidgetItem(["", NO_IMAGES_NOTE, "", "", "", ""])
+            child.setData(0, _USER, page["page"])
+            row.addChild(child)
+            row.setExpanded(True)
         for blocker in page.get("blockers") or []:
             child = QTreeWidgetItem(["", blocker["text"], "", "", "", ""])
             child.setData(0, _USER, page["page"])

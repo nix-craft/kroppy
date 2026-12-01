@@ -1409,6 +1409,9 @@ def _mark_red_text(texts):
         item["red"] = r > 0.5 and g < 0.35 and b < 0.35 and (r - max(g, b)) > 0.3
 
 
+NO_IMAGES_NOTE = "No images on this page — nothing to reduce"
+
+
 def _image_summary(images):
     if not images:
         return "no images"
@@ -1694,6 +1697,12 @@ def _document(pages, image_table):
             if note not in seen:
                 seen.add(note)
                 blockers.append({"page": p["page"], "kind": "note", "text": note, "severity": "note"})
+    def image_count(page):
+        if page.get("image_count") is not None:
+            return int(page["image_count"])
+        return len(page.get("images") or [])
+
+    empty_pages = [int(p["page"]) for p in pages if image_count(p) == 0]
     dups = sum(1 for im in image_table if im.get("dup_of"))
     est = 0
     image_bytes = 0
@@ -1717,6 +1726,8 @@ def _document(pages, image_table):
         "est_bytes": est,
         "image_bytes": image_bytes,
         "savings_pct": _savings(image_bytes, est),
+        "pages_without_images": len(empty_pages),
+        "pages_without_images_list": empty_pages,
     }
 
 

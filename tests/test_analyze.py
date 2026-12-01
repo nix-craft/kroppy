@@ -28,6 +28,9 @@ def test_bw_page(tmp_path):
     assert data["summary"]["label"] == "BW"
     assert data["summary"]["target"] == "bw-1"
     assert data["pages"][0]["blocker_count"] == 0
+    assert data["pages"][0]["image_count"] == 0
+    assert data["summary"]["pages_without_images"] == 1
+    assert data["summary"]["pages_without_images_list"] == [1]
 
 
 def test_near_black_text_is_bw(tmp_path):
@@ -1138,3 +1141,111 @@ def test_target_combo_popup_scrolls(qapp):
     qapp.processEvents()
     assert bar.value() > 0
     combo.hidePopup()
+
+
+
+def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
+    """Two images on page 1 each get a row; a text-only page says there is nothing to reduce."""
+    import numpy as np
+    from krop.analyze import NO_IMAGES_NOTE
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    red = np.zeros((10, 16, 3), np.uint8)
+    red[:] = (200, 20, 20)
+    blue = np.zeros((10, 16, 3), np.uint8)
+    blue[:] = (20, 20, 200)
+    red_pix = pymupdf.Pixmap(pymupdf.csRGB, 16, 10, red.tobytes(), False)
+    blue_pix = pymupdf.Pixmap(pymupdf.csRGB, 16, 10, blue.tobytes(), False)
+    xref_red = page.insert_image(pymupdf.Rect(40, 40, 120, 90), pixmap=red_pix)
+    xref_blue = page.insert_image(pymupdf.Rect(200, 50, 280, 100), pixmap=blue_pix)
+    text_page = doc.new_page(width=400, height=300)
+    text_page.insert_text((72, 100), "Vector only", fontsize=18, color=(0, 0, 0))
+    src = str(tmp_path / "mixed.pdf")
+    _save(doc, src)
+
+    w = window
+    w.show()
+    qapp.processEvents()
+    w.actionAnalysis.setChecked(True)
+    w.openFile(src, False)
+    deadline = time.time() + 12
+    while time.time() < deadline:
+        qapp.processEvents()
+        if "Document:" in w.analysisPanel.summary.text():
+            break
+        time.sleep(0.05)
+    summary = w.analysisPanel.summary.text()
+    assert "Document:" in summary
+    assert "1 page(s) with no images: 2" in summary
+
+    page1 = w.analysisPanel.tree.topLevelItem(0)
+    page2 = w.analysisPanel.tree.topLevelItem(1)
+    assert page1.text(3) == "2"
+    image_rows = [page1.child(i) for i in range(page1.childCount()) if page1.child(i).data(0, w.analysisPanel.tree.currentItem().data(0, 0).__class__ if False else 32) or True]
+
+
+def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
+    """Two images on page 1 each get a row; a text-only page says there is nothing to reduce."""
+    import numpy as np
+    from krop.analyze import NO_IMAGES_NOTE
+    from krop import analyzepanel
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    red = np.zeros((10, 16, 3), np.uint8)
+    red[:] = (200, 20, 20)
+    blue = np.zeros((10, 16, 3), np.uint8)
+    blue[:] = (20, 20, 200)
+    red_pix = pymupdf.Pixmap(pymupdf.csRGB, 16, 10, red.tobytes(), False)
+    blue_pix = pymupdf.Pixmap(pymupdf.csRGB, 16, 10, blue.tobytes(), False)
+    xref_red = page.insert_image(pymupdf.Rect(40, 40, 120, 90), pixmap=red_pix)
+    xref_blue = page.insert_image(pymupdf.Rect(200, 50, 280, 100), pixmap=blue_pix)
+    text_page = doc.new_page(width=400, height=300)
+    text_page.insert_text((72, 100), "Vector only", fontsize=18, color=(0, 0, 0))
+    src = str(tmp_path / "mixed.pdf")
+    _save(doc, src)
+
+    w = window
+    w.show()
+    qapp.processEvents()
+    w.actionAnalysis.setChecked(True)
+    w.openFile(src, False)
+    deadline = time.time() + 12
+    while time.time() < deadline:
+        qapp.processEvents()
+        if "Document:" in w.analysisPanel.summary.text():
+            break
+        time.sleep(0.05)
+    summary = w.analysisPanel.summary.text()
+    assert "Document:" in summary
+    assert "1 page(s) with no images: 2" in summary
+
+    page1 = w.analysisPanel.tree.topLevelItem(0)
+    page2 = w.analysisPanel.tree.topLevelItem(1)
+    assert page1 is not None and page2 is not None
+    assert page1.text(3) == "2"
+    images = {}
+    for i in range(page1.childCount()):
+        child = page1.child(i)
+        xref = child.data(0, analyzepanel._XREF)
+        if xref and w.analysisPanel.tree.itemWidget(child, 2) is not None:
+            images[int(xref)] = child
+    assert set(images) == {xref_red, xref_blue}
+    for child in images.values():
+        assert "xref" in child.text(1)
+
+    w.analysisPanel._clicked(images[xref_red], 0)
+    qapp.processEvents()
+    assert w.viewer.currentPageIndex == 0
+    red_rects = w.viewer.imageHighlightRects()
+    assert len(red_rects) == 1
+    w.analysisPanel._clicked(images[xref_blue], 0)
+    qapp.processEvents()
+    blue_rects = w.viewer.imageHighlightRects()
+    assert len(blue_rects) == 1
+    assert blue_rects != red_rects
+
+    assert page2.text(3) == "0"
+    notes = [page2.child(i).text(1) for i in range(page2.childCount())]
+    assert NO_IMAGES_NOTE in notes
