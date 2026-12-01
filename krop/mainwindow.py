@@ -527,7 +527,6 @@ class MainWindow(QMainWindow):
                     self.statusBar().showMessage(self.tr("Run log: %s") % fallback)
             log("OPEN", fileName)
             self._forget_trim_memory()
-            self.startAnalysis(fileName)
             if recoverCrops is None:
                 recoverCrops = self.recoverCrops
             recovered = None
@@ -537,7 +536,11 @@ class MainWindow(QMainWindow):
                     recovered = expandCropped(fileName)
                 except Exception as e:
                     sys.stderr.write("kroppy: could not recover crop boxes: %r\n" % e)
-            self.viewer.load(recovered[0] if recovered else fileName)
+            # Analyze the page the viewer shows. After crop recovery that is
+            # the full-page copy, not the smaller CropBox of the original file.
+            shown = recovered[0] if recovered else fileName
+            self.startAnalysis(shown)
+            self.viewer.load(shown)
             if not self.viewer.isEmpty():
                 # crop from the full-page copy, but name output after the original
                 self.fileName = recovered[0] if recovered else fileName
@@ -1462,7 +1465,7 @@ class MainWindow(QMainWindow):
         if self._preview_hold or not panel.isVisible() or not panel.preview_enabled():
             viewer.clearPreviews()
             return
-        path = getattr(self, "originalFileName", None) or getattr(self, "fileName", None)
+        path = getattr(self, "fileName", None)
         if not path or viewer.isEmpty():
             viewer.clearPreviews()
             return
@@ -1502,7 +1505,7 @@ class MainWindow(QMainWindow):
                 pass
 
     def _reanalyze(self, _value):
-        path = getattr(self, "originalFileName", None) or self.fileName
+        path = getattr(self, "fileName", None)
         if path and not self.viewer.isEmpty():
             self.startAnalysis(path)
 
