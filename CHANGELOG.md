@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Fix:** The Despeckle checkbox is now on its own full-width row, with a Speck size box on the row below, matching Fill solid holes and Straighten edges. Putting the checkbox in the form's label column squeezed it on macOS, where labels are right-aligned, so only a bare box showed next to the 4 px size box.
+
 - **Fix:** Spin boxes and combo boxes on the Basic and Advanced tabs, including Cleanup, ignore the mouse wheel unless the control has been clicked or tabbed into. An unfocused wheel scrolls the settings panel instead of changing a value.
 
 - **Fix:** The Despeckle checkbox and its size box on the Advanced Cleanup tab no longer overlap, so the first row is readable. Every Cleanup control and label has a tooltip that explains what it does, what raising or lowering a value does, the units (pixels at 600 dpi, scaled to the image), the default, and that cleanup applies only to 1-bit pages after the hard crop.

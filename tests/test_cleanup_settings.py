@@ -68,11 +68,46 @@ def _mapped_rect(widget, origin):
     return rect
 
 
-def test_despeckle_row_does_not_overlap_and_cleanup_has_tooltips(window, qapp):
-    """The Despeckle checkbox and size box must not sit on top of each other,
-    and every Cleanup control and label has a tooltip."""
-    w = window
-    w.show()
+def _cleanup_test_style(qapp):
+    """Prefer the macOS style that squeezed the old Despeckle row, else Fusion."""
+    from krop.qt import QStyleFactory
+    keys = list(QStyleFactory.keys())
+    chosen = None
+    for candidate in ("macos", "macintosh", "mac"):
+        for key in keys:
+            if key.lower() == candidate:
+                chosen = key
+                break
+        if chosen is not None:
+            break
+    if chosen is None:
+        for key in keys:
+            if key.lower() == "fusion":
+                chosen = key
+                break
+    assert chosen is not None, "neither macos nor Fusion is available: %s" % keys
+    style = QStyleFactory.create(chosen)
+    assert style is not None, "could not create style %r" % chosen
+    qapp.setStyle(style)
+    return chosen
+
+
+def test_despeckle_row_does_not_overlap_and_cleanup_has_tooltips(qapp):
+    """The Despeckle checkbox is full-width and does not overlap any other widget,
+    and every Cleanup control and label has a tooltip.
+
+    Must run on the offscreen Qt platform, never a visible window. The style is
+    macOS when available, otherwise Fusion, so a right-aligned label column
+    cannot hide a squeezed checkbox the way the default offscreen style could.
+    """
+    import os
+    from krop.mainwindow import MainWindow
+    from krop.qt import QWidget
+
+    assert os.environ.get("QT_QPA_PLATFORM") == "offscreen", (
+        "this layout test must run with QT_QPA_PLATFORM=offscreen, not a visible window")
+    style_name = _cleanup_test_style(qapp)
+    w = MainWindow()
     qapp.processEvents()
     tabs = getattr(w.ui, "tabWidget", None)
     if tabs is not None:
@@ -89,16 +124,31 @@ def test_despeckle_row_does_not_overlap_and_cleanup_has_tooltips(window, qapp):
     assert group is not None
     hint = w.sizeHint()
     w.resize(max(int(hint.width() or 0), 1), max(int(hint.height() or 0), 1))
+    # Realize the layout on the offscreen surface only.
+    w.show()
     qapp.processEvents()
 
     chk = w.checkCleanupDespeckle
     spin = w.spinCleanupDespeckle
+    label = group.findChild(QWidget, "cleanupLabelDespeckleSize")
+    assert label is not None
     cr = _mapped_rect(chk, group)
     sr = _mapped_rect(spin, group)
     assert cr.height() > 0 and sr.height() > 0, "Cleanup row was not laid out: %s %s" % (cr, sr)
-    assert not cr.intersects(sr), "Despeckle checkbox %s overlaps size box %s" % (cr, sr)
-    # They share a form row: checkbox on the left, size on the right.
-    assert cr.right() <= sr.left() or cr.left() >= sr.right()
+    assert cr.width() >= int(chk.sizeHint().width()), (
+        "Despeckle checkbox width %s is narrower than its size hint %s (style %s)"
+        % (cr.width(), chk.sizeHint().width(), style_name))
+    for other in group.findChildren(QWidget):
+        if other is chk:
+            continue
+        if chk.isAncestorOf(other) or other.isAncestorOf(chk):
+            continue
+        other_rect = _mapped_rect(other, group)
+        if other_rect.width() <= 0 or other_rect.height() <= 0:
+            continue
+        assert not cr.intersects(other_rect), (
+            "Despeckle checkbox %s overlaps %s %s"
+            % (cr, other.objectName() or other.__class__.__name__, other_rect))
 
     missing = []
     for widget in getattr(w, "_cleanup_tip_widgets", []) or []:
@@ -112,5 +162,7 @@ def test_despeckle_row_does_not_overlap_and_cleanup_has_tooltips(window, qapp):
         if not tip:
             missing.append(name)
     assert missing == []
-    # Group, four checkboxes, seven spins, and six field labels.
-    assert len(getattr(w, "_cleanup_tip_widgets", []) or []) >= 1 + 4 + 7 + 6
+    # Group, four checkboxes, seven spins, and seven field labels (including Speck size).
+    assert len(getattr(w, "_cleanup_tip_widgets", []) or []) >= 1 + 4 + 7 + 7
+    w.close()
+    qapp.processEvents()

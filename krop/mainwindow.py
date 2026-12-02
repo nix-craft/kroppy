@@ -1024,7 +1024,10 @@ class MainWindow(QMainWindow):
         self.spinCleanupDespeckle = _spin(
             1, 200, opts.despeckle_size, " px", despeckle_size_tip)
         self.spinCleanupDespeckle.setObjectName("cleanupDespeckleSize")
-        _row(self.checkCleanupDespeckle, self.spinCleanupDespeckle)
+        form.addRow(self.checkCleanupDespeckle)
+        self._cleanup_tip_widgets.append(self.checkCleanupDespeckle)
+        _row(_label("cleanupLabelDespeckleSize", self.tr("Speck size"), despeckle_size_tip),
+             self.spinCleanupDespeckle)
 
         fill_tip = self.tr(
             "Turn on to fill tiny white holes that sit inside a solid black area, "
@@ -1129,7 +1132,6 @@ class MainWindow(QMainWindow):
                     self.spinCleanupEdgeMaxNotch, self.spinCleanupEdgePasses):
             box.valueChanged.connect(self._on_cleanup_setting_changed)
         self._sync_cleanup_enabled()
-        self._fit_cleanup_form_labels(form)
 
         advanced = getattr(self.ui, "verticalLayout_5", None)
         if advanced is not None:
@@ -1143,29 +1145,6 @@ class MainWindow(QMainWindow):
         else:
             self.ui.tabAdvanced.layout().addWidget(group)
         self.cleanupGroup = group
-
-    def _fit_cleanup_form_labels(self, form):
-        """Make the label column wide enough for every checkbox and label.
-
-        Widths come from each widget's size hint, so a long checkbox such as
-        Despeckle is not drawn on top of the field next to it.
-        """
-        try:
-            role = form.ItemRole.LabelRole
-        except AttributeError:
-            role = form.LabelRole
-        labels = []
-        widest = 0
-        for i in range(form.rowCount()):
-            item = form.itemAt(i, role)
-            widget = item.widget() if item is not None else None
-            if widget is None:
-                continue
-            labels.append(widget)
-            widest = max(widest, int(widget.sizeHint().width()))
-        for widget in labels:
-            if int(widget.minimumWidth() or 0) < widest:
-                widget.setMinimumWidth(widest)
 
     def _cleanup_settings_from_ui(self):
 
