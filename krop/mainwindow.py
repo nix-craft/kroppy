@@ -645,11 +645,6 @@ class MainWindow(QMainWindow):
             shown = recovered[0] if recovered else fileName
             self.startAnalysis(shown)
             self.viewer.load(shown)
-            try:
-                from krop.textgroups import text_on_file_changed
-                text_on_file_changed(self)
-            except Exception:
-                pass
             if not self.viewer.isEmpty():
                 # crop from the full-page copy, but name output after the original
                 self.fileName = recovered[0] if recovered else fileName
@@ -666,7 +661,8 @@ class MainWindow(QMainWindow):
                             "Please check the file and its permissions."))
             self.setWindowFilePath(fileName if self.fileName else '')
             try:
-                from krop.textgroups import sync_text_actions
+                from krop.textgroups import text_on_file_changed, sync_text_actions
+                text_on_file_changed(self)
                 sync_text_actions(self)
             except Exception:
                 pass
@@ -837,7 +833,7 @@ class MainWindow(QMainWindow):
                                        crop_rects=crop_rects)
             self._saveStep(progress, self.tr("Text and colors..."), 95)
             from krop.textgroups import apply_at_save
-            apply_at_save(self, outputFileName)
+            apply_at_save(self, outputFileName, source_pages=list(pages))
             self._saveStep(progress, self.tr("Done"), 100)
             from krop.activitylog import note_clean_save
             note_clean_save()
@@ -1732,6 +1728,13 @@ class MainWindow(QMainWindow):
             num = str(self.viewer.numPages())
         self.ui.editCurrentPage.setText(cur)
         self.ui.editMaxPage.setText(num)
+
+    def _on_viewer_page_changed(self):
+        try:
+            from krop.textgroups import sync_toblack_actions
+            sync_toblack_actions(self)
+        except Exception:
+            pass
 
     def slotSelectionMode(self, checked):
         if checked:

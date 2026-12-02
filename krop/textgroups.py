@@ -19,6 +19,10 @@ HINT_NO_FILE = "Open a PDF first."
 HINT_NEED_REGEX = "Type a regular expression, then press Find."
 HINT_NEED_FIND = "Press Find first; actions work on what Find selected."
 HINT_DELETE_QUEUED = "Delete is queued; it is applied when you Save."
+HINT_TOBLACK_NO_FILE = "Open a PDF first."
+HINT_TOBLACK_NO_PAGE = "Nothing to flatten on this page: no colored vector fills or strokes."
+HINT_TOBLACK_NONE = "Nothing to flatten: no colored vector fills or strokes."
+HINT_TOBLACK_RUNNING = "Flatten is running."
 
 
 def _settings():
@@ -148,38 +152,77 @@ def setup_text_groups(win):
     vgroup.setObjectName("groupToBlack")
     vgroup.setToolTip(_tr(win,
         "Turn colored vector fills and strokes (text, lines, shapes) into plain "
-        "DeviceGray black when you Save, as pdf-to-black does. Images are not "
-        "changed."))
+        "DeviceGray black, as pdf-to-black does. Images are not changed. "
+        "Flatten this page or Flatten all pages applies the change now and "
+        "shows it in the preview; Save writes it. The source file is never changed."))
     vform = QFormLayout(vgroup)
     vform.setFieldGrowthPolicy(grow)
-    win.checkToBlack = QCheckBox(_tr(win, "Flatten vector colors to black when saving"), vgroup)
-    win.checkToBlack.setObjectName("toBlackEnabled")
-    win.checkToBlack.setToolTip(_tr(win,
-        "When on, Save rewrites colored vector fills and strokes in the saved "
-        "file to black. Off by default. The source file is never changed."))
-    win.checkToBlack.setChecked(
-        str(_settings().value("ToBlack/Enabled", "false")).lower() == "true")
-    vform.addRow(win.checkToBlack)
     win.checkToBlackKeepWhite = QCheckBox(_tr(win, "Keep white and near-white"), vgroup)
     win.checkToBlackKeepWhite.setObjectName("toBlackKeepWhite")
     win.checkToBlackKeepWhite.setToolTip(_tr(win,
         "On (default): white and near-white fills stay white, so knockouts and "
         "paper-colored backgrounds are not blackened. Off: every color, "
-        "including white, becomes black."))
+        "including white, becomes black. A page already flattened is not "
+        "redone if you change this; reopen the file to start over."))
     win.checkToBlackKeepWhite.setChecked(
         str(_settings().value("ToBlack/KeepWhite", "true")).lower() == "true")
     vform.addRow(win.checkToBlackKeepWhite)
-    win.labelToBlackSummary = QLabel(vgroup)
-    win.labelToBlackSummary.setObjectName("toBlackSummary")
-    win.labelToBlackSummary.setWordWrap(True)
-    win.labelToBlackSummary.setToolTip(_tr(win,
-        "What the last Save changed, or a reminder that this is applied at Save."))
-    vform.addRow(win.labelToBlackSummary)
+    this_tip = _tr(win,
+        "Rewrite colored vector fills and strokes on this page to DeviceGray "
+        "black now, and show the result in the preview. Images are left alone. "
+        "Save writes the flattened page. The source file is never changed.")
+    all_tip = _tr(win,
+        "Rewrite colored vector fills and strokes on every page to DeviceGray "
+        "black now, and show the result in the preview. Images are left alone. "
+        "Save writes the flattened pages. The source file is never changed.")
+    win.btnToBlackPage = QPushButton(_tr(win, "Flatten this page"), vgroup)
+    win.btnToBlackPage.setObjectName("toBlackThisPage")
+    win.btnToBlackPage.setToolTip(this_tip)
+    win.btnToBlackAll = QPushButton(_tr(win, "Flatten all pages"), vgroup)
+    win.btnToBlackAll.setObjectName("toBlackAllPages")
+    win.btnToBlackAll.setToolTip(all_tip)
+    win._toblack_this_tip = this_tip
+    win._toblack_all_tip = all_tip
+    buttons = QWidget(vgroup)
+    buttons.setObjectName("toBlackActionButtons")
+    row = QHBoxLayout(buttons)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.addWidget(win.btnToBlackPage)
+    row.addWidget(win.btnToBlackAll)
+    vform.addRow(buttons)
+    win.labelToBlackHint = QLabel(vgroup)
+    win.labelToBlackHint.setObjectName("toBlackHint")
+    win.labelToBlackHint.setWordWrap(True)
+    win.labelToBlackHint.setToolTip(_tr(win,
+        "Why a flatten button is greyed out: there is no PDF open, the page "
+        "or document has no colored vector fills or strokes, or a run is in progress."))
+    vform.addRow(win.labelToBlackHint)
+    win.textToBlackResults = QPlainTextEdit(vgroup)
+    win.textToBlackResults.setObjectName("toBlackResults")
+    win.textToBlackResults.setReadOnly(True)
+    win.textToBlackResults.setUndoRedoEnabled(False)
+    win.textToBlackResults.setLineWrapMode(wrap)
+    win.textToBlackResults.setSizePolicy(expanding, expanding)
+    win.textToBlackResults.setMinimumHeight(
+        int(win.textToBlackResults.fontMetrics().lineSpacing()) * 4 + 8)
+    win.textToBlackResults.setPlaceholderText(_tr(win,
+        "Results of the last flatten run appear here."))
+    win.textToBlackResults.setToolTip(_tr(win,
+        "Results of the last flatten run: for each page, how many color operators "
+        "were rewritten (fills and strokes) and how long it took, plus a total "
+        "and any pages skipped because they had no colored vector ops."))
+    vform.addRow(win.textToBlackResults)
     win._text_tip_widgets.extend([
-        vgroup, win.checkToBlack, win.checkToBlackKeepWhite, win.labelToBlackSummary])
-    win.checkToBlack.toggled.connect(lambda *_a: _on_toblack_changed(win))
-    win.checkToBlackKeepWhite.toggled.connect(lambda *_a: _on_toblack_changed(win))
-    _sync_toblack(win)
+        vgroup, win.checkToBlackKeepWhite, win.btnToBlackPage, win.btnToBlackAll,
+        win.labelToBlackHint, win.textToBlackResults])
+    win._toblack_applied = {}
+    win._toblack_inspect = {}
+    win._toblack_running = False
+    win.checkToBlackKeepWhite.toggled.connect(lambda *_a: _on_toblack_keep_white_changed(win))
+    win.btnToBlackPage.clicked.connect(lambda *_a: run_toblack_action(win, "page"))
+    win.btnToBlackAll.clicked.connect(lambda *_a: run_toblack_action(win, "all"))
+    sync_toblack_actions(win)
+
 
     advanced = getattr(win.ui, "verticalLayout_5", None)
     anchor = getattr(win, "cleanupGroup", None)
@@ -292,6 +335,7 @@ def text_on_file_changed(win):
     if getattr(win, "_text_actions", None) is None:
         return
     clear_selection(win, "file changed")
+    reset_toblack_state(win, inspect=True)
 
 
 def run_find(win):
@@ -356,33 +400,241 @@ def run_delete(win):
     sync_text_actions(win)
 
 
-# ---- Save ---------------------------------------------------------------
+# ---- Vector colors (flatten to black) -----------------------------------
 
-def _toblack_options(win):
-    return win.checkToBlack.isChecked(), win.checkToBlackKeepWhite.isChecked()
-
-
-def _on_toblack_changed(win):
-    on, keep = _toblack_options(win)
-    s = _settings()
-    s.setValue("ToBlack/Enabled", "true" if on else "false")
-    s.setValue("ToBlack/KeepWhite", "true" if keep else "false")
-    _sync_toblack(win)
+def _keep_white(win):
+    box = getattr(win, "checkToBlackKeepWhite", None)
+    return True if box is None else box.isChecked()
 
 
-def _sync_toblack(win):
-    win.checkToBlackKeepWhite.setEnabled(win.checkToBlack.isChecked())
-    if win.checkToBlack.isChecked():
-        win.labelToBlackSummary.setText("Applied when you Save.")
+def reset_toblack_state(win, inspect=False):
+    """Drop applied flatten state when a new file is opened."""
+    win._toblack_applied = {}
+    win._toblack_inspect = {}
+    win._toblack_running = False
+    viewer = getattr(win, "viewer", None)
+    if viewer is not None:
+        viewer._toblack_patches = []
+        viewer._toblack_patched = {}
+    results = getattr(win, "textToBlackResults", None)
+    if results is not None:
+        results.clear()
+    if inspect:
+        refresh_toblack_inspect(win)
     else:
-        win.labelToBlackSummary.setText("Off. Turn on to flatten colors when you Save.")
+        sync_toblack_actions(win)
 
 
-def apply_at_save(win, output_path):
-    """Apply a queued delete and the black flatten to the file just saved.
+def refresh_toblack_inspect(win):
+    """Count remaining color ops on the document the preview is showing."""
+    win._toblack_inspect = {}
+    if not _has_file(win):
+        sync_toblack_actions(win)
+        return
+    keep = _keep_white(win)
+    try:
+        from krop.toblack import inspect_doc, inspect_pages
+        doc = getattr(win.viewer, "_pdfdoc", None)
+        if doc is not None:
+            res = inspect_doc(doc, keep_white=keep)
+        else:
+            res = inspect_pages(win.fileName, keep_white=keep)
+        pages = {}
+        for idx, st in (res.get("pages") or {}).items():
+            pages[int(idx)] = int(st.get("changed") or 0)
+        n = win.viewer.numPages() if win.viewer is not None else 0
+        for i in range(n):
+            pages.setdefault(i, 0)
+        win._toblack_inspect = pages
+    except Exception as err:
+        log("TOBLACK", "inspect failed: %r" % err)
+        win._toblack_inspect = None
+    sync_toblack_actions(win)
 
-    output_path is the file kroppy wrote, never the source. Failures are
-    logged and shown; the saved file is left as it was before that step.
+
+def _page_has_color(win, idx):
+    info = getattr(win, "_toblack_inspect", None)
+    if not info:
+        return False
+    return int(info.get(idx, 0) or 0) > 0
+
+
+def _any_color(win):
+    info = getattr(win, "_toblack_inspect", None)
+    if not info:
+        return False
+    return any(int(v or 0) > 0 for v in info.values())
+
+
+def sync_toblack_actions(win):
+    """Grey out flatten buttons when there is nothing to flatten, and say why."""
+    page_btn = getattr(win, "btnToBlackPage", None)
+    all_btn = getattr(win, "btnToBlackAll", None)
+    hint = getattr(win, "labelToBlackHint", None)
+    if page_btn is None or all_btn is None:
+        return
+    running = bool(getattr(win, "_toblack_running", False))
+    has_file = _has_file(win)
+    idx = 0
+    if has_file:
+        try:
+            idx = int(win.viewer.currentPageIndex or 0)
+        except Exception:
+            idx = 0
+    can_page = (not running) and has_file and _page_has_color(win, idx)
+    can_all = (not running) and has_file and _any_color(win)
+    page_btn.setEnabled(can_page)
+    all_btn.setEnabled(can_all)
+    this_tip = getattr(win, "_toblack_this_tip", "") or page_btn.toolTip()
+    all_tip = getattr(win, "_toblack_all_tip", "") or all_btn.toolTip()
+    if running:
+        why = HINT_TOBLACK_RUNNING
+        page_btn.setToolTip(why)
+        all_btn.setToolTip(why)
+    elif not has_file:
+        page_btn.setToolTip(HINT_TOBLACK_NO_FILE)
+        all_btn.setToolTip(HINT_TOBLACK_NO_FILE)
+    else:
+        page_btn.setToolTip(this_tip if can_page else HINT_TOBLACK_NO_PAGE)
+        all_btn.setToolTip(all_tip if can_all else HINT_TOBLACK_NONE)
+    if hint is not None:
+        if running:
+            hint.clear()
+            hint.setVisible(False)
+        elif not has_file:
+            hint.setText(HINT_TOBLACK_NO_FILE)
+            hint.setVisible(True)
+        elif not can_all:
+            hint.setText(HINT_TOBLACK_NONE)
+            hint.setVisible(True)
+        elif not can_page:
+            hint.setText(HINT_TOBLACK_NO_PAGE)
+            hint.setVisible(True)
+        else:
+            hint.clear()
+            hint.setVisible(False)
+
+
+def _on_toblack_keep_white_changed(win):
+    s = _settings()
+    s.setValue("ToBlack/KeepWhite", "true" if _keep_white(win) else "false")
+    refresh_toblack_inspect(win)
+
+
+def format_toblack_results(scope, by_page, totals, skipped, wall_ms):
+    """Plain-text summary of a Flatten this page / all pages run."""
+    n = len(by_page or [])
+    scope_label = "this page" if scope == "page" else "all pages"
+    noun = "page" if n == 1 else "pages"
+    ops = int((totals or {}).get("changed") or 0)
+    lines = ["Flattened %d %s (%s), %d ops in %.0f ms" % (
+        n, noun, scope_label, ops, float(wall_ms or 0))]
+    tot_f = tot_s = 0
+    for idx in sorted(by_page or []):
+        st = by_page[idx]
+        f = int(st.get("fill") or 0)
+        s = int(st.get("stroke") or 0)
+        tot_f += f
+        tot_s += s
+        lines.append("page %d  ops=%s  fill=%s  stroke=%s  %.0fms" % (
+            idx + 1, int(st.get("changed") or 0), f, s, float(st.get("ms") or 0)))
+    if by_page:
+        lines.append("total  ops=%s  fill=%s  stroke=%s" % (ops, tot_f, tot_s))
+    nskip = len(skipped or [])
+    if nskip:
+        skip_noun = "page" if nskip == 1 else "pages"
+        lines.append("skipped %d %s (no colored vector ops)" % (nskip, skip_noun))
+    return "\n".join(lines)
+
+
+def run_toblack_action(win, scope):
+    """Flatten this page or all pages in the in-memory document the preview shows."""
+    if getattr(win, "_toblack_running", False):
+        return
+    page_btn = getattr(win, "btnToBlackPage", None)
+    if scope == "page" and page_btn is not None and not page_btn.isEnabled():
+        return
+    all_btn = getattr(win, "btnToBlackAll", None)
+    if scope != "page" and all_btn is not None and not all_btn.isEnabled():
+        return
+    if not _has_file(win):
+        sync_toblack_actions(win)
+        return
+    viewer = win.viewer
+    doc = getattr(viewer, "_pdfdoc", None)
+    if doc is None:
+        return
+    keep = _keep_white(win)
+    if scope == "page":
+        pages = [int(viewer.currentPageIndex or 0)]
+    else:
+        pages = [i for i in range(viewer.numPages()) if _page_has_color(win, i)]
+        if not pages:
+            pages = list(range(viewer.numPages()))
+    win._toblack_running = True
+    sync_toblack_actions(win)
+    t0 = time.perf_counter()
+    try:
+        from krop.toblack import apply_flatten_to_doc, reports_by_page, apply_patches
+        reports, tot, patches = apply_flatten_to_doc(doc, pages=pages, keep_white=keep)
+        existing = list(getattr(viewer, "_toblack_patches", None) or [])
+        existing.extend(patches)
+        viewer._toblack_patches = existing
+        viewer._toblack_patched = {id(doc): len(existing)}
+        preview = getattr(viewer, "_preview_doc", None)
+        if preview is not None:
+            apply_patches(preview, existing)
+            viewer._toblack_patched[id(preview)] = len(existing)
+        if viewer._images:
+            if scope == "page":
+                idx = pages[0]
+                if 0 <= idx < len(viewer._images):
+                    viewer._images[idx] = None
+            else:
+                viewer._images = [None for _ in viewer._images]
+        by_page = reports_by_page(reports)
+        wall = (time.perf_counter() - t0) * 1000.0
+        shown = {}
+        skipped = []
+        for i in pages:
+            st = by_page.get(i)
+            if st and st.get("changed"):
+                st = dict(st)
+                st["ms"] = wall
+                shown[i] = st
+                win._toblack_applied[i] = keep
+            else:
+                skipped.append(i)
+        text = format_toblack_results(scope, shown, tot, skipped, wall)
+        win.textToBlackResults.setPlainText(text)
+        log("TOBLACK", "action scope=%s pages=%d ops=%d wall=%.0fms" % (
+            "page" if scope == "page" else "all",
+            len(shown), int(tot.get("changed") or 0), wall))
+        viewer.setCurrentPageIndex(viewer.currentPageIndex)
+        viewer.update()
+        if hasattr(win, "_updatePreview"):
+            try:
+                win._updatePreview()
+            except Exception:
+                pass
+        refresh_toblack_inspect(win)
+    except Exception as err:
+        import traceback
+        log("ERROR", "TOBLACK action failed: %s" % traceback.format_exc().rstrip())
+        win.textToBlackResults.setPlainText("Flatten failed: %s" % err)
+        win.showWarning(win.tr("Colors were not flattened"),
+                        win.tr("Vector colors could not be flattened: %s") % err)
+    finally:
+        win._toblack_running = False
+        sync_toblack_actions(win)
+
+
+def apply_at_save(win, output_path, source_pages=None):
+    """Apply a queued delete and any flatten-to-black already applied in the preview.
+
+    output_path is the file kroppy wrote, never the source. Flatten is applied
+    only to the pages the user flattened, mapped onto the pages that were saved.
+    Failures are logged and shown; the saved file is left as it was before that step.
     """
     pending = getattr(win, "_text_delete_pending", None)
     if pending:
@@ -402,17 +654,39 @@ def apply_at_save(win, output_path):
             win.showWarning(win.tr("Text was not removed"),
                             win.tr("The matching text could not be removed from the saved "
                                    "file, so it may still contain it: %s") % err)
-    on, keep = _toblack_options(win)
-    if on:
-        try:
-            from krop.toblack import flatten_file
-            res = flatten_file(output_path, keep_white=keep)
-            summary = res["summary"]
-            win.labelToBlackSummary.setText("Last save: %s" % summary)
-            log("TOBLACK", "keep_white=%s %s time=%.0fms" % (keep, summary, res["ms"]))
-        except Exception as err:
-            import traceback
-            log("ERROR", "TOBLACK failed: %s" % traceback.format_exc().rstrip())
-            win.labelToBlackSummary.setText("Last save: flatten failed (%s)" % err)
-            win.showWarning(win.tr("Colors were not flattened"),
-                            win.tr("Vector colors could not be flattened in the saved file: %s") % err)
+    applied = getattr(win, "_toblack_applied", None) or {}
+    if not applied:
+        return
+    if source_pages is None:
+        out_for = {src: src for src in applied}
+    else:
+        out_for = {}
+        for out_i, src_i in enumerate(source_pages):
+            if src_i in applied:
+                out_for[src_i] = out_i
+    groups = {}
+    for src_i, keep in applied.items():
+        if src_i not in out_for:
+            continue
+        groups.setdefault(bool(keep), []).append(out_for[src_i])
+    if not groups:
+        return
+    try:
+        from krop.toblack import flatten_file
+        bits = []
+        for keep, out_pages in groups.items():
+            res = flatten_file(output_path, keep_white=keep, pages=out_pages)
+            bits.append(res["summary"])
+            log("TOBLACK", "save keep_white=%s pages=%s %s time=%.0fms" % (
+                keep, ",".join(str(i + 1) for i in out_pages), res["summary"], res["ms"]))
+        results = getattr(win, "textToBlackResults", None)
+        if results is not None and bits:
+            results.appendPlainText("Saved: " + " | ".join(bits))
+    except Exception as err:
+        import traceback
+        log("ERROR", "TOBLACK save failed: %s" % traceback.format_exc().rstrip())
+        results = getattr(win, "textToBlackResults", None)
+        if results is not None:
+            results.appendPlainText("Save: flatten failed (%s)" % err)
+        win.showWarning(win.tr("Colors were not flattened"),
+                        win.tr("Vector colors could not be flattened in the saved file: %s") % err)

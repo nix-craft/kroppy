@@ -200,27 +200,122 @@ def test_delete_queues_and_applies_at_save_without_touching_source(qapp, tmp_pat
     qapp.processEvents()
 
 
-def test_toblack_applies_at_save_with_summary(qapp, tmp_path):
+def _color_pdf(tmp_path, name="color.pdf"):
+    doc = pymupdf.open()
+    p1 = doc.new_page()
+    p1.draw_rect(pymupdf.Rect(50, 50, 150, 150), color=(1, 0, 0), fill=(1, 0, 0))
+    p1.draw_rect(pymupdf.Rect(200, 50, 300, 150), color=(1, 1, 1), fill=(1, 1, 1))
+    p2 = doc.new_page()
+    p2.draw_rect(pymupdf.Rect(50, 50, 150, 150), color=(0, 0, 1), fill=(0, 0, 1))
+    p3 = doc.new_page()
+    p3.insert_text((72, 100), "just text")
+    path = str(tmp_path / name)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def _pixel(doc, page, x, y, dpi=72):
+    return doc[page].get_pixmap(alpha=False, dpi=dpi).pixel(int(x), int(y))
+
+
+def test_toblack_buttons_preview_and_save(qapp, tmp_path):
+    from krop.mainwindow import MainWindow
+    from krop.textgroups import apply_at_save
+    _style(qapp)
+    assert os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+    w = MainWindow()
+    _show_advanced(w, qapp)
+    # Nothing open: both buttons greyed out with a hint.
+    assert not w.btnToBlackPage.isEnabled() and not w.btnToBlackAll.isEnabled()
+    assert "Open a PDF" in w.labelToBlackHint.text()
+    assert "Open a PDF" in w.btnToBlackPage.toolTip()
+    src = _color_pdf(tmp_path)
+    before = open(src, "rb").read()
+    w.openFile(src, False)
+    qapp.processEvents()
+    assert w.btnToBlackPage.isEnabled() and w.btnToBlackAll.isEnabled()
+    assert not w.labelToBlackHint.isVisible() or w.labelToBlackHint.text() == ""
+    # Page with no colored vectors: this-page greys out, all-pages stays on.
+    w.viewer.currentPageIndex = 2
+    qapp.processEvents()
+    assert not w.btnToBlackPage.isEnabled()
+    assert w.btnToBlackAll.isEnabled()
+    assert "this page" in w.labelToBlackHint.text()
+    w.viewer.currentPageIndex = 0
+    qapp.processEvents()
+    assert w.btnToBlackPage.isEnabled()
+    # Flatten this page: preview of page 1 goes black, white stays, page 2 unchanged.
+    w.checkToBlackKeepWhite.setChecked(True)
+    w.btnToBlackPage.click()
+    qapp.processEvents()
+    doc = w.viewer._pdfdoc
+    assert _pixel(doc, 0, 70, 70) == (0, 0, 0)
+    assert _pixel(doc, 0, 220, 70) == (255, 255, 255)
+    assert _pixel(doc, 1, 70, 70) == (0, 0, 255)
+    text = w.textToBlackResults.toPlainText()
+    assert "this page" in text and "ops=" in text and "total" in text
+    # Source is untouched.
+    assert open(src, "rb").read() == before
+    # This page now has nothing left to flatten; all-pages still can do page 2.
+    assert not w.btnToBlackPage.isEnabled()
+    assert w.btnToBlackAll.isEnabled()
+    # Changing pages keeps the applied preview.
+    w.viewer.currentPageIndex = 1
+    qapp.processEvents()
+    assert _pixel(w.viewer._pdfdoc, 0, 70, 70) == (0, 0, 0)
+    assert _pixel(w.viewer._pdfdoc, 1, 70, 70) == (0, 0, 255)
+    assert w.btnToBlackPage.isEnabled()
+    w.viewer.currentPageIndex = 0
+    qapp.processEvents()
+    assert _pixel(w.viewer._pdfdoc, 0, 70, 70) == (0, 0, 0)
+    assert not w.btnToBlackPage.isEnabled()
+    # Flatten all remaining pages; page 2 becomes black.
+    w.btnToBlackAll.click()
+    qapp.processEvents()
+    assert _pixel(w.viewer._pdfdoc, 1, 70, 70) == (0, 0, 0)
+    assert "all pages" in w.textToBlackResults.toPlainText()
+    assert not w.btnToBlackPage.isEnabled() and not w.btnToBlackAll.isEnabled()
+    assert "no colored vector" in w.labelToBlackHint.text()
+    assert open(src, "rb").read() == before
+    # Save writes the flattened pages, still without touching the source.
+    out = str(tmp_path / "saved.pdf")
+    shutil.copyfile(src, out)
+    apply_at_save(w, out)
+    saved = pymupdf.open(out)
+    assert _pixel(saved, 0, 70, 70) == (0, 0, 0)
+    assert _pixel(saved, 0, 220, 70) == (255, 255, 255)
+    assert _pixel(saved, 1, 70, 70) == (0, 0, 0)
+    saved.close()
+    assert open(src, "rb").read() == before
+    assert "Saved:" in w.textToBlackResults.toPlainText()
+    # Reopening the source starts clean.
+    w.openFile(src, False)
+    qapp.processEvents()
+    assert _pixel(w.viewer._pdfdoc, 0, 70, 70) == (255, 0, 0)
+    assert w.btnToBlackPage.isEnabled() and w.btnToBlackAll.isEnabled()
+    w.close()
+    qapp.processEvents()
+
+
+def test_toblack_save_only_flattened_pages(qapp, tmp_path):
     from krop.mainwindow import MainWindow
     from krop.textgroups import apply_at_save
     _style(qapp)
     w = MainWindow()
     _show_advanced(w, qapp)
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.draw_rect(pymupdf.Rect(50, 50, 150, 150), color=(0, 0, 1), fill=(0, 0, 1))
-    out = str(tmp_path / "c.pdf")
-    doc.save(out)
-    doc.close()
-    w.checkToBlack.setChecked(False)
+    src = _color_pdf(tmp_path, "only.pdf")
+    w.openFile(src, False)
+    qapp.processEvents()
+    w.btnToBlackPage.click()  # page 1 only
+    qapp.processEvents()
+    out = str(tmp_path / "partial.pdf")
+    shutil.copyfile(src, out)
     apply_at_save(w, out)
-    assert "0 0 1 rg" in _content(out)
-    w.checkToBlack.setChecked(True)
-    apply_at_save(w, out)
-    assert "0 0 1 rg" not in _content(out)
-    assert w.labelToBlackSummary.text().startswith("Last save:")
-    assert "ops rewritten" in w.labelToBlackSummary.text()
-    w.checkToBlack.setChecked(False)
+    saved = pymupdf.open(out)
+    assert _pixel(saved, 0, 70, 70) == (0, 0, 0)
+    assert _pixel(saved, 1, 70, 70) == (0, 0, 255)
+    saved.close()
     w.close()
     qapp.processEvents()
 
@@ -257,5 +352,8 @@ def test_text_groups_layout_and_tooltips(qapp):
                     "%s overlaps %s" % (chk.text(), other.objectName() or type(other).__name__))
     assert w.btnRegexFind.text() == "Find"
     assert w.btnRegexDelete.text() == "Delete matches"
+    assert w.btnToBlackPage.text() == "Flatten this page"
+    assert w.btnToBlackAll.text() == "Flatten all pages"
+    assert not hasattr(w, "checkToBlack") or getattr(w, "checkToBlack", None) is None
     w.close()
     qapp.processEvents()

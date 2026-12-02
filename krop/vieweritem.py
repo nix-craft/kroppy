@@ -392,6 +392,8 @@ class AbstractViewerItem(QGraphicsItem):
         self._preview_choices = ()
         self._working = None
         self._preview_zoom = 1.0
+        self._toblack_patches = []
+        self._toblack_patched = {}
 
     def boundingRect(self):
         return self.brect
@@ -440,6 +442,10 @@ class AbstractViewerItem(QGraphicsItem):
         self.scene().setSceneRect(self.brect)
         self.refreshImageHighlight()
         self.refreshTextMatches()
+        mw = getattr(self, "mainwindow", None)
+        fn = getattr(mw, "_on_viewer_page_changed", None)
+        if fn is not None:
+            fn()
 
     def showImageHighlight(self, xref):
         """Shade every placement of xref on the current page."""
@@ -784,6 +790,7 @@ class AbstractViewerItem(QGraphicsItem):
         working = live_copy(path)
         self._working = working
         working.rebuild(choices, blobs)
+        self._ensure_toblack_patches(working.doc)
         self._preview_doc = working.doc
         self._preview_choices = tuple(sorted(choices.items()))
         self._preview_zoom = self._zoom_bucket()
@@ -961,6 +968,22 @@ class AbstractViewerItem(QGraphicsItem):
     def mouseReleaseEvent(self, event):
         self.selections.mouseReleaseEvent(event)
 
+    def _ensure_toblack_patches(self, doc):
+        """Apply recorded flatten-to-black stream patches to a pymupdf doc once."""
+        patches = getattr(self, "_toblack_patches", None)
+        if not patches or doc is None:
+            return
+        seen = getattr(self, "_toblack_patched", None)
+        if seen is None:
+            seen = {}
+            self._toblack_patched = seen
+        sig = len(patches)
+        if seen.get(id(doc)) == sig:
+            return
+        from krop.toblack import apply_patches
+        apply_patches(doc, patches)
+        seen[id(doc)] = sig
+
     def load(self, filename):
         self.reset()
         self.doLoad(filename)
@@ -1057,6 +1080,7 @@ class MuPDFViewerItem(AbstractViewerItem):
         doc = self._pdfdoc
         if getattr(self, "_preview_doc", None) is not None and getattr(self, "_preview_wanted", None):
             doc = self._preview_doc
+        self._ensure_toblack_patches(doc)
         page = doc[idx]
         pix = page.get_pixmap(alpha=False, dpi=VIEW_DPI) # default dpi is 72
         try:

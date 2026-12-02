@@ -289,8 +289,13 @@ def _appearance_streams(annot):
                     yield f"AP{key}{n}", v
 
 
-def flatten_pdf(pdf, keep_white=True, thresh=0.95, type3=True):
-    """Rewrite color operators in pdf (in place). Return (reports, totals)."""
+def flatten_pdf(pdf, keep_white=True, thresh=0.95, type3=True, pages=None, dry_run=False):
+    """Rewrite color operators in pdf (in place). Return (reports, totals).
+
+    ``pages`` (kroppy) is a sequence of 0-based page indices, or None for
+    every page. ``dry_run`` (kroppy) parses and counts but does not write.
+    The standalone pdf-to-black.py always flattens every page and always writes.
+    """
     seen = set()
     reports = []
     images = 0
@@ -313,7 +318,7 @@ def flatten_pdf(pdf, keep_white=True, thresh=0.95, type3=True):
             reports.append((label, None, f"parse failed: {e}"))
             return
         new, st = rewrite_ops(instr, stack, keep_white, thresh)
-        if st["changed"]:
+        if st["changed"] and not dry_run:
             data = pikepdf.unparse_content_stream(new)
             if parse_src is not None:
                 _page_contents_write(pdf, obj, data)
@@ -367,7 +372,10 @@ def flatten_pdf(pdf, keep_white=True, thresh=0.95, type3=True):
                     if isinstance(proc, pikepdf.Stream):
                         do_stream(f"{label} type3 {name} {gn}", proc, fstack)
 
+    wanted = None if pages is None else set(pages)
     for i, page in enumerate(pdf.pages, 1):
+        if wanted is not None and (i - 1) not in wanted:
+            continue
         stack = _res_stack(page.get("/Resources"), ())
         if page.get("/Contents") is not None:
             do_stream(f"page {i}", page, stack, parse_src=page)
@@ -410,18 +418,21 @@ def _fmt(st):
     return "; ".join(bits)
 
 
-def flatten_file(path, keep_white=True, thresh=0.95, type3=True):
+def flatten_file(path, keep_white=True, thresh=0.95, type3=True, pages=None):
     """Flatten vector colors in the PDF at path, in place (via a temp file).
 
     ``path`` is a file kroppy just wrote, never the source. Returns a dict
-    with the script's totals and a one-line summary.
+    with the script's totals and a one-line summary. ``pages`` (kroppy) limits
+    the rewrite to those 0-based page indices; the standalone script has no
+    such filter.
     """
     import time
     t0 = time.perf_counter()
     tmp = path + ".toblack-tmp"
     pdf = pikepdf.open(path)
     try:
-        reports, tot = flatten_pdf(pdf, keep_white=keep_white, thresh=thresh, type3=type3)
+        reports, tot = flatten_pdf(pdf, keep_white=keep_white, thresh=thresh,
+                                   type3=type3, pages=pages)
         pdf.save(tmp, deterministic_id=True)
     finally:
         pdf.close()
@@ -436,3 +447,190 @@ def flatten_file(path, keep_white=True, thresh=0.95, type3=True):
         _fmt(tot), tot.get("streams_changed", 0), ("; " + ", ".join(extra)) if extra else "")
     return {"total": tot, "summary": summary, "ms": ms}
 
+
+
+
+def _page_from_label(label):
+    parts = str(label).split()
+    if len(parts) >= 2 and parts[0] == "page" and parts[1].isdigit():
+        return int(parts[1]) - 1
+    return None
+
+
+def reports_by_page(reports):
+    """Sum rewrite stats per 0-based page from flatten_pdf report labels."""
+    out = {}
+    for label, st, err in reports or []:
+        idx = _page_from_label(label)
+        if idx is None or not st:
+            continue
+        slot = out.setdefault(idx, dict(changed=0, cs=0, fill=0, stroke=0,
+                                        kept_white=0, pattern_left=0,
+                                        shading_left=0, unresolved=0, streams_changed=0))
+        for k in ("changed", "cs", "fill", "stroke", "kept_white", "pattern_left",
+                  "shading_left", "unresolved"):
+            slot[k] += st[k]
+        if st["changed"]:
+            slot["streams_changed"] += 1
+    return out
+
+
+def inspect_pages(path, keep_white=True, thresh=0.95, type3=True, pages=None):
+    """Count color ops that would be rewritten, without changing any file.
+
+    Returns {"pages": {idx: stats}, "total": totals, "ms": ms}.
+    """
+    import time
+    t0 = time.perf_counter()
+    pdf = pikepdf.open(path)
+    try:
+        reports, tot = flatten_pdf(pdf, keep_white=keep_white, thresh=thresh,
+                                   type3=type3, pages=pages, dry_run=True)
+    finally:
+        pdf.close()
+    return {"pages": reports_by_page(reports), "total": tot,
+            "ms": (time.perf_counter() - t0) * 1000.0}
+
+
+def _page_content_bytes(page):
+    c = page.get("/Contents")
+    if c is None:
+        return None
+    if isinstance(c, pikepdf.Array):
+        chunks = []
+        for item in c:
+            try:
+                chunks.append(item.read_bytes())
+            except Exception:
+                pass
+        return b"\n".join(chunks) if chunks else None
+    try:
+        return c.read_bytes()
+    except Exception:
+        return None
+
+
+def _sync_page_contents(doc, pdf, index):
+    """Make pymupdf page contents match pikepdf after an array was collapsed."""
+    c = pdf.pages[index].get("/Contents")
+    if c is None or isinstance(c, pikepdf.Array):
+        return
+    try:
+        og = c.objgen[0]
+        data = c.read_bytes()
+    except Exception:
+        return
+    mupage = doc[index]
+    xrefs = list(mupage.get_contents() or [])
+    if og in xrefs:
+        if len(xrefs) != 1:
+            mupage.set_contents(og)
+        return
+    if xrefs:
+        doc.update_stream(xrefs[0], data)
+        if len(xrefs) != 1:
+            mupage.set_contents(xrefs[0])
+        return
+    xref = doc.get_new_xref()
+    doc.update_stream(xref, data)
+    mupage.set_contents(xref)
+
+
+def apply_flatten_to_doc(doc, pages=None, keep_white=True, thresh=0.95, type3=True):
+    """Flatten selected pages in an open pymupdf document, in memory.
+
+    Opens a pikepdf view of the same bytes, rewrites color operators, and
+    copies the changed streams back by xref so object numbers stay put.
+    The file on disk is not written. Returns (reports, totals, patches).
+    ``patches`` can be applied later to another pymupdf copy of the same file
+    (for example the encoded-image working copy) with apply_patches.
+    """
+    import io
+    raw = doc.tobytes(garbage=0, deflate=False)
+    pdf = pikepdf.open(io.BytesIO(raw))
+    try:
+        reports, tot = flatten_pdf(pdf, keep_white=keep_white, thresh=thresh,
+                                   type3=type3, pages=pages, dry_run=False)
+        wanted = range(len(pdf.pages)) if pages is None else pages
+        patches = []
+        for obj in pdf.objects:
+            if not isinstance(obj, pikepdf.Stream):
+                continue
+            try:
+                og = obj.objgen[0]
+                data = obj.read_bytes()
+            except Exception:
+                continue
+            if og >= doc.xref_length() or not doc.xref_is_stream(og):
+                continue
+            try:
+                old = doc.xref_stream(og)
+            except Exception:
+                old = None
+            if old != data:
+                doc.update_stream(og, data)
+                patches.append(("stream", og, data))
+        for i in wanted:
+            before = list(doc[i].get_contents() or [])
+            _sync_page_contents(doc, pdf, i)
+            after = list(doc[i].get_contents() or [])
+            data = _page_content_bytes(pdf.pages[i])
+            if data is not None and (before != after or not any(k == "contents" and v == i for k, v, _d in patches)):
+                # Record a page-contents patch so a copy of the original file
+                # (array /Contents) can be updated the same way.
+                if before != after or (after and doc.xref_stream(after[0]) == data):
+                    patches.append(("contents", i, data))
+    finally:
+        pdf.close()
+    # Drop duplicate contents patches (last wins)
+    seen = {}
+    ordered = []
+    for item in patches:
+        key = (item[0], item[1])
+        if key in seen:
+            ordered[seen[key]] = item
+        else:
+            seen[key] = len(ordered)
+            ordered.append(item)
+    return reports, tot, ordered
+
+
+def apply_patches(doc, patches):
+    """Replay flatten stream patches onto a pymupdf document of the same file."""
+    if not patches or doc is None:
+        return
+    for kind, key, data in patches:
+        if kind == "stream":
+            try:
+                if key < doc.xref_length() and doc.xref_is_stream(key):
+                    doc.update_stream(key, data)
+            except Exception:
+                pass
+        elif kind == "contents":
+            try:
+                page = doc[key]
+                xrefs = list(page.get_contents() or [])
+                if xrefs:
+                    doc.update_stream(xrefs[0], data)
+                    if len(xrefs) != 1:
+                        page.set_contents(xrefs[0])
+                else:
+                    xref = doc.get_new_xref()
+                    doc.update_stream(xref, data)
+                    page.set_contents(xref)
+            except Exception:
+                pass
+
+
+def inspect_doc(doc, keep_white=True, thresh=0.95, type3=True, pages=None):
+    """Like inspect_pages, but for an already-open pymupdf document."""
+    import io, time
+    t0 = time.perf_counter()
+    pdf = pikepdf.open(io.BytesIO(doc.tobytes(garbage=0, deflate=False)))
+    try:
+        reports, tot = flatten_pdf(pdf, keep_white=keep_white, thresh=thresh,
+                                   type3=type3, pages=pages, dry_run=True)
+    finally:
+        pdf.close()
+    return {"pages": reports_by_page(reports), "total": tot,
+            "ms": (time.perf_counter() - t0) * 1000.0}
