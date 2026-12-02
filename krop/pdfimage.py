@@ -257,6 +257,7 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
     pending_now = 0
     reused = 0
     tasks = []
+    crop_jobs = []
     for img in images:
         src_page = _source_page_for(img["page"], source_pages)
         key = (src_page, img["index"]) if src_page is not None else None
@@ -299,15 +300,8 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
                 armed += 1
                 continue
             rect = _crop_rect_for(img, crop_rects)
-            cropped = crop_cached_encoding(cached, rect, target) if rect else None
-            if cropped and cropped.get("data"):
-                arm_save(img.get("sha"), cropped)
-                n_after = len(cropped["data"])
-                log("SAVE", "reused (cropped cached bitmap) %s target=%s time=%.3fs rect=%s → size=%s (%d bytes)" % (
-                    prefix, target, float(cropped.get("crop_ms") or 0), rect,
-                    _fmt_size(n_after), n_after))
-                reused += 1
-                armed += 1
+            if rect:
+                crop_jobs.append((img, target, prefix, cached, rect, before, item))
                 continue
             log("SAVE", "re-encode %s target=%s: cached stream is for a different crop (source xref %s)" % (
                 prefix, target, item.get("xref")))
@@ -325,11 +319,39 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
         workers = max(1, int(default_worker_count()))
     except Exception:
         workers = max(1, int(os.cpu_count() or 1))
-    workers = min(workers, max(1, len(tasks)))
-    _report(progress, "Encoding images", 0, len(tasks))
-    results = _encode_parallel(output_path, tasks, workers, progress, log)
-    log("SAVE", "encode phase images=%d workers=%d (threads) wall=%.3fs" % (
-        len(tasks), workers, results.get("wall", 0.0)))
+
+    if crop_jobs:
+        crop_workers = min(workers, len(crop_jobs))
+        _report(progress, "Cropping cached encodings", 0, len(crop_jobs))
+        crop_results = _crop_cached_parallel(crop_jobs, crop_workers, progress, log)
+        log("SAVE", "cropped-bitmap reuse phase images=%d workers=%d (threads) wall=%.3fs" % (
+            len(crop_jobs), crop_workers, crop_results.get("wall", 0.0)))
+        for i, (img, target, prefix, _cached, rect, before, item) in enumerate(crop_jobs):
+            res = (crop_results.get("items") or [None])[i] or {}
+            cropped = res.get("cropped")
+            if cropped and cropped.get("data") and not res.get("error"):
+                arm_save(img.get("sha"), cropped)
+                n_after = len(cropped["data"])
+                log("SAVE", "reused (cropped cached bitmap) %s target=%s time=%.3fs rect=%s → size=%s (%d bytes)" % (
+                    prefix, target, float(cropped.get("crop_ms") or res.get("elapsed") or 0),
+                    rect, _fmt_size(n_after), n_after))
+                reused += 1
+                armed += 1
+            else:
+                log("SAVE", "re-encode %s target=%s: cached stream is for a different crop (source xref %s)" % (
+                    prefix, target, item.get("xref") if item else None))
+                log("SAVE", "encode %s target=%s %s" % (prefix, target, before))
+                tasks.append((img, target, prefix))
+
+    if tasks:
+        encode_workers = min(workers, len(tasks))
+        _report(progress, "Encoding images", 0, len(tasks))
+        results = _encode_parallel(output_path, tasks, encode_workers, progress, log)
+        log("SAVE", "encode phase images=%d workers=%d (threads) wall=%.3fs" % (
+            len(tasks), encode_workers, results.get("wall", 0.0)))
+    else:
+        encode_workers = 1
+        results = {"items": [], "wall": 0.0}
 
     for i, (img, target, prefix) in enumerate(tasks):
         res = results["items"][i] or {}
@@ -523,6 +545,67 @@ def _report(progress, label, done, total):
         progress(label, int(done), int(total))
     except Exception:
         pass
+
+def _crop_cached_parallel(jobs, workers, progress=None, log=None):
+    """Crop cached bitmaps and re-encode only the final stream, in task order.
+
+    Each job is (img, target, prefix, cached, rect, before, item). Results stay
+    in the same order as ``jobs`` so later arming and install stay in page order.
+    """
+    import threading
+    import time
+    import traceback
+    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+
+    t0 = time.perf_counter()
+    items = [None] * len(jobs)
+
+    def run(i):
+        img, target, prefix, cached, rect, _before, _item = jobs[i]
+        start = time.perf_counter()
+        name = threading.current_thread().name.rsplit("_", 1)[-1]
+        if log is not None:
+            try:
+                log("SAVE", "crop-reuse start %s target=%s worker=%s at +%.3fs" % (
+                    prefix, target, name, start - t0))
+            except Exception:
+                pass
+        out = {"worker": name, "start": start - t0}
+        try:
+            out["cropped"] = crop_cached_encoding(cached, rect, target)
+        except Exception as err:
+            out["error"] = err
+            out["trace"] = traceback.format_exc().rstrip()
+        end = time.perf_counter()
+        out["end"] = end - t0
+        out["elapsed"] = end - start
+        return out
+
+    if not jobs:
+        return {"items": items, "wall": 0.0}
+    done_n = 0
+    with ThreadPoolExecutor(max_workers=max(1, int(workers)), thread_name_prefix="save-crop") as pool:
+        futures = {pool.submit(run, i): i for i in range(len(jobs))}
+        pending = set(futures)
+        while pending:
+            finished, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                i = futures[fut]
+                try:
+                    items[i] = fut.result()
+                except Exception as err:
+                    items[i] = {"error": err, "trace": traceback.format_exc().rstrip()}
+                done_n += 1
+                img, target, _prefix, _c, _r, _b, _item = jobs[i]
+                _report(progress, "Reused cropped page %s of %s (%s)" % (
+                    img.get("page"),
+                    max(j[0].get("page") or 0 for j in jobs),
+                    target), done_n, len(jobs))
+            if not finished:
+                _report(progress, None, done_n, len(jobs))
+    return {"items": items, "wall": time.perf_counter() - t0}
+
+
 
 
 def _encode_parallel(output_path, tasks, workers, progress=None, log=None):
