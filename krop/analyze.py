@@ -947,11 +947,7 @@ def _image_records(doc, page, page_no, placements, threshold=None, decoded=None,
             rec["target"] = "keep"
             rec["chosen_target"] = "keep"
             rec["recommended_target"] = "keep"
-            rec["candidates"] = [{
-                "id": "keep", "label": "keep", "over": False, "pending": False,
-                "error_mae": 0, "error_max": 0, "est_bytes": raw_len, "savings_pct": 0,
-                "codec": rec.get("filter_name") or "keep",
-            }]
+            rec["candidates"] = first_pass_candidates(rec, raw_len)
             _describe_image(rec)
             if on_image is not None:
                 on_image(dict(rec))
@@ -1087,6 +1083,36 @@ def _remember_target(rec, analyzed):
         return False
     analyzed[key] = dict((name, rec.get(name)) for name in _TARGET_KEYS)
     return True
+
+
+def first_pass_candidates(rec, raw_len):
+    """Every target the image could be stored as, with no measurements.
+
+    Only keep (the image as it is now) has numbers. The other entries are
+    blank placeholders: not pending, so nothing queues them; picking one
+    computes just that entry.
+    """
+    from krop.imagetarget import ladder_ids, _entry
+    stored = int(raw_len or rec.get("bytes") or 0)
+    kind = rec.get("kind") or "gray"
+    out = []
+    try:
+        ids = ladder_ids(kind, rec.get("bpc") or 0, rec.get("filter_name") or "")
+    except Exception:
+        ids = []
+    for tid in ids:
+        if tid == "keep":
+            continue
+        entry = _entry(tid, None, None, None, False, None, None, stored)
+        entry["pending"] = False
+        entry["unmeasured"] = True
+        out.append(entry)
+    out.append({
+        "id": "keep", "label": "keep", "over": False, "pending": False,
+        "error_mae": 0, "error_max": 0, "est_bytes": raw_len, "savings_pct": 0,
+        "codec": rec.get("filter_name") or "keep",
+    })
+    return out
 
 
 def _apply_target(rec, samples, threshold, defer_heavy=False):

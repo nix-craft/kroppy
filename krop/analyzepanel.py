@@ -500,6 +500,12 @@ class AnalysisPanel(QDockWidget):
         self.documentTarget.currentIndexChanged.connect(self._on_document_target)
         doc_row.addWidget(self.documentTarget, 1)
         layout.addLayout(doc_row)
+        self.bulkProgress = QProgressBar()
+        self.bulkProgress.setObjectName("analysisBulkProgress")
+        self.bulkProgress.setTextVisible(True)
+        self.bulkProgress.setFormat("%v of %m images")
+        self.bulkProgress.setVisible(False)
+        layout.addWidget(self.bulkProgress)
         self.tree = QTreeWidget()
         self.tree.setObjectName("analysisTree")
         self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size", "Status"])
@@ -1337,8 +1343,10 @@ class AnalysisPanel(QDockWidget):
             return
         kind = payload.get("kind")
         elapsed = message.get("elapsed")
-        label = "%s xref %s %s: %.1f s" % (
-            kind, payload.get("xref"), str(payload.get("target")).replace("-", ""), float(elapsed or 0))
+        label = "on-demand %s p%s xref %s %s worker=chosen-thread: %.0f ms (%.1f s)" % (
+            kind, int(payload.get("page") or 0) + 1, payload.get("xref"),
+            str(payload.get("target")).replace("-", ""),
+            float(elapsed or 0) * 1000.0, float(elapsed or 0))
         self._log_p0(label, message.get("error"))
         stages = ""
         result = message.get("result")
@@ -1590,6 +1598,7 @@ class AnalysisPanel(QDockWidget):
         fields["id"] = target
         fields["over"] = over
         fields["pending"] = False
+        fields["unmeasured"] = False
         if result.get("near_binary") is not None:
             fields["near_binary"] = result.get("near_binary")
         for im in matches:
@@ -1597,6 +1606,7 @@ class AnalysisPanel(QDockWidget):
                 if cand.get("id") == target:
                     cand.update(fields)
                     cand["pending"] = False
+                    cand["unmeasured"] = False
         if xref is not None:
             self._reconcile_document_target(xref)
         chosen = self._choices.get(share) or self._choices.get(str(xref))
@@ -1609,7 +1619,8 @@ class AnalysisPanel(QDockWidget):
                 arm_save(enc.get("source_sha"), enc)
         else:
             user_picked = bool(chosen)
-            pending_left = any(c.get("pending") for im in matches for c in (im.get("candidates") or []))
+            pending_left = any(c.get("pending") or c.get("unmeasured")
+                               for im in matches for c in (im.get("candidates") or []))
             if not user_picked and not pending_left:
                 from krop.imagetarget import choose_smallest
                 from krop.analyze import apply_chosen_target
@@ -1620,6 +1631,8 @@ class AnalysisPanel(QDockWidget):
                 if best and best.get("id") != matches[0].get("target"):
                     apply_chosen_target(holder, xref, best)
         self._refresh_after_choice()
+        if getattr(self, "_bulk_active", False):
+            self._update_bulk_status()
 
     def _holder(self):
         data = self._data or {}
@@ -1976,7 +1989,8 @@ class AnalysisPanel(QDockWidget):
             return remembered
         if self.document_target() == "recommended" and not manual:
             rec = (im or {}).get("recommended_target")
-            pending = any(c.get("pending") for c in (im or {}).get("candidates") or [])
+            pending = any(c.get("pending") or c.get("unmeasured")
+                          for c in (im or {}).get("candidates") or [])
             # "keep" is only a placeholder while heavy ladder steps are still
             # pending. After they are measured, use the smallest safe target.
             if rec and rec != "keep":
@@ -2053,9 +2067,6 @@ class AnalysisPanel(QDockWidget):
         return getattr(self, "_document_target", "recommended") or "recommended"
 
     def apply_document_target(self, target_id):
-        # A target for all images needs every page measured.
-        if str(target_id) != "recommended":
-            self.analyze_all()
         """Queue a document-wide target. Encoding stays on the scheduler."""
         from krop.imagetarget import document_target_label
         tid = str(target_id or "recommended")
@@ -2081,6 +2092,7 @@ class AnalysisPanel(QDockWidget):
             want, used_fallback, ready = self._resolve_document_target(im)
             if not ready:
                 pending += 1
+                self._queue_bulk_measure(im, tid)
                 continue
             current = (self._choices.get(str(im.get("share_key") or ""))
                        or self._choices.get(str(xref))
@@ -2097,6 +2109,24 @@ class AnalysisPanel(QDockWidget):
         self._update_bulk_status(applied=applied, fallback=fallback,
                                  pending=pending, label=label)
         return {"target": tid, "applied": applied, "fallback": fallback, "pending": pending}
+
+    def _queue_bulk_measure(self, im, tid):
+        """Measure and encode just this one target for this image, on the worker pool."""
+        if tid in ("recommended", "keep", "", None) or im.get("xref") is None:
+            return
+        page_index = int(im.get("page") or 1) - 1
+        key = ("measure", int(im.get("xref")), str(tid))
+        if self._scheduler.has_job(key):
+            return
+        self._scheduler.add(key, {
+            "kind": "measure", "path": self._path, "xref": int(im.get("xref")),
+            "target": str(tid), "page": page_index, "lane": "choice", "bulk": True,
+            "share": im.get("share_key") or "", "stored": int(im.get("bytes") or 0),
+            "filt": im.get("filter_name") or "", "gen": self._ladder_gen,
+        })
+        _log_job("queued", {"kind": "measure", "page": page_index,
+                            "xref": im.get("xref"), "target": tid, "bulk": True})
+        self._wake.set()
 
     def _iter_images(self):
         seen = set()
@@ -2120,6 +2150,8 @@ class AnalysisPanel(QDockWidget):
             return None, False, False
         cands = {c.get("id"): c for c in im.get("candidates") or []}
         cand = cands.get(tid)
+        if cand is not None and cand.get("unmeasured"):
+            return None, False, False
         if cand is None:
             if not im.get("candidates") and not im.get("error"):
                 return None, False, False
@@ -2145,6 +2177,8 @@ class AnalysisPanel(QDockWidget):
         if im is None:
             return
         want, _used, ready = self._resolve_document_target(im)
+        if not ready and self.document_target() not in ("recommended", "keep", "", None):
+            self._queue_bulk_measure(im, self.document_target())
         if not ready or not want:
             return
         current = (self._choices.get(str(im.get("share_key") or ""))
@@ -2169,6 +2203,15 @@ class AnalysisPanel(QDockWidget):
                     applied += 1
                     if used_fallback:
                         fallback += 1
+        try:
+            total = applied + pending
+            bar = getattr(self, "bulkProgress", None)
+            if bar is not None:
+                bar.setVisible(bool(pending) and total > 0)
+                bar.setMaximum(max(1, total))
+                bar.setValue(applied)
+        except Exception:
+            pass
         if pending:
             self._bulk_status = "Applying %s to all images… %d still being measured." % (label, pending)
         elif fallback:
@@ -2696,6 +2739,9 @@ def _candidate_label(cand, image=None, limit=None):
     label = cand.get("label") or cand.get("id") or ""
     if cand.get("note"):
         return "%s  %s" % (label, cand.get("note"))
+    if cand.get("unmeasured"):
+        # Listed so it can be picked; picking it measures just this entry.
+        return "%s  \u2014" % label
     if cand.get("pending"):
         return "%s  measuring…" % label
     bits = [label]

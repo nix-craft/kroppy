@@ -4,7 +4,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
-- **Feature:** Lazy analysis. Opening a file runs only the quick first pass on every page, right away and without waiting for idle time; those targets are estimates. Only the page on screen gets the full scan and candidate measurements. A new **Analyze all** button measures every page using all workers, and choosing a Target for all images (other than Recommended) does the same. Pages never measured get their estimated or chosen target encoded at save time.
+- **Feature:** Lazy analysis. Opening a file runs only the quick first pass on every page, including the page on screen; nothing is scanned in full or measured. Each image's Target dropdown lists every possible target (keep, rgb-24, JPEG qualities, indexed palettes, gray, 1-bit, JBIG2, and the rest) with a dash in place of size and error. Only keep, the image as it is now, shows numbers. Picking another target computes just that entry for that image (encode, size, error, preview) and fills in its row; nothing else is measured. **Analyze all** is the explicit way to scan and measure everything. **Target for all images** (other than Recommended) measures only that one target for each image on the worker pool, with a progress bar under the dropdown. Page-level recommendations stay blank until something is measured. Each on-demand measurement is logged with its page, image, target, worker and milliseconds.
 
 - **Feature:** Save shows a progress window: cropping, hard cropping, then one step per image, e.g. "Encoded page 7 of 16 (jbig2) — 5 of 16 images done", then installing. The window stays responsive while images encode. It is skipped for `kroppy --go`.
 

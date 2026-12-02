@@ -231,6 +231,11 @@ def test_preview_toggle_shows_quantized_pixels_and_does_not_write(window, tmp_pa
     assert w.analysisPanel.previewBox.text() == "Preview target"
     w.actionAnalysis.setChecked(True)
     w.openFile(str(src), False)
+    _end = time.time() + 5
+    while time.time() < _end and w.analysisPanel._scheduler.page_count <= 0:
+        qapp.processEvents()
+        time.sleep(0.02)
+    w.analysisPanel.analyze_all()  # lazy open is first pass only
     deadline = time.time() + 10
     ready = []
     while time.time() < deadline:

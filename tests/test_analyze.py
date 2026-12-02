@@ -638,6 +638,15 @@ def test_chosen_target_updates_shared_rollups(tmp_path):
     assert '"recommended_target"' in blob
 
 
+def _analyze_all(w, qapp):
+    """Lazy open runs the first pass only; press Analyze all once the file is configured."""
+    deadline = time.time() + 5
+    while time.time() < deadline and w.analysisPanel._scheduler.page_count <= 0:
+        qapp.processEvents()
+        time.sleep(0.02)
+    w.analysisPanel.analyze_all()
+
+
 def test_target_combo_updates_row(window, tmp_path, qapp):
     import numpy as np
     doc = pymupdf.open()
@@ -656,6 +665,7 @@ def test_target_combo_updates_row(window, tmp_path, qapp):
     qapp.processEvents()
     w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()
@@ -896,6 +906,7 @@ def test_panel_lists_each_image(window, tmp_path, qapp):
     qapp.processEvents()
     w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()
@@ -1172,6 +1183,7 @@ def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
     qapp.processEvents()
     w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 12
     while time.time() < deadline:
         qapp.processEvents()
@@ -1214,6 +1226,7 @@ def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
     qapp.processEvents()
     w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 12
     while time.time() < deadline:
         qapp.processEvents()
@@ -1534,6 +1547,7 @@ def test_document_target_applies_and_falls_back(window, tmp_path, qapp):
     qapp.processEvents()
     w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 20
     panel = w.analysisPanel
     while time.time() < deadline:

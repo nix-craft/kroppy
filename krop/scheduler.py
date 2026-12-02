@@ -134,6 +134,8 @@ class Scheduler(object):
         """Finish this page even if a cheap first pass already ran."""
         with self._lock:
             index = int(index)
+            if self._eager_cheap_only():
+                return False
             if self.scanned.get(index) == "full" or index in self.queued_pages:
                 return False
             self.prefer_full.add(index)
@@ -155,6 +157,9 @@ class Scheduler(object):
         kind = job.get("kind")
         page = job.get("page")
         urgent = self.urgent
+        if job.get("bulk"):
+            # One target for every image, asked for explicitly: run it now.
+            return P1
         if (kind in ("measure", "preview") and urgent
                 and job.get("xref") == urgent[0] and str(job.get("target")) == urgent[1]):
             return P0
@@ -165,7 +170,7 @@ class Scheduler(object):
                 return P2
             return P1
         if self._eager_cheap_only():
-            if kind == "page" and (job.get("cheap") or (page is not None and int(page) in self.prefer_full)):
+            if kind == "page" and job.get("cheap"):
                 return P3
             return None
         if not (self.background or self.analyze_all):
@@ -232,6 +237,12 @@ class Scheduler(object):
         from krop.analyze import page_visit_order
         focus = self.focus
         if self.page_count <= 0:
+            return None
+        if self._eager_cheap_only():
+            # Lazy: the first pass only, on every page, the page on screen first.
+            for index in page_visit_order(self.page_count, focus):
+                if index not in self.scanned and index not in self.queued_pages:
+                    return (index, "cheap")
             return None
         # A twistie the user just opened, or any page already asked to finish.
         for index in list(self.prefer_full):
