@@ -957,19 +957,22 @@ class MainWindow(QMainWindow):
     def _setup_cleanup_controls(self):
         """Cleanup group on the Advanced tab: despeckle, fill holes, straighten edges."""
         from krop.qt import (
-            QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
-            QLabel, QSizePolicy, QSpinBox, QWidget,
+            QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox,
+            QLabel, QSizePolicy, QSpinBox,
         )
         from krop.cleanup import load_settings, save_settings
 
         opts = load_settings()
+        only_1bit = self.tr(
+            "This applies only to 1-bit pages (JBIG2 or CCITT), after the hard crop.")
         group = QGroupBox(self.tr("Cleanup"), self.ui.tabAdvanced)
         group.setObjectName("groupCleanup")
         group.setToolTip(self.tr(
-            "Cleanup of 1-bit pages (JBIG2 or CCITT) after the hard crop. "
-            "Sizes are at 600 dpi and are scaled to each image. "
-            "The same fill and edge steps as the pdf-fill-solid command; "
-            "changes here and in that command should be kept in sync."))
+            "Clean 1-bit pages after the hard crop: remove stray specks, "
+            "fill tiny white holes inside black areas, and straighten jagged edges. "
+            "Color and gray pages are left alone. "
+            "Sizes are in pixels at 600 dpi and are scaled to each image. "
+            "The fill and edge steps match the pdf-fill-solid command."))
         form = QFormLayout(group)
         try:
             grow = QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
@@ -994,58 +997,121 @@ class MainWindow(QMainWindow):
             box.setSizePolicy(hpol, vpol)
             return box
 
+        def _label(name, text, tip):
+            lab = QLabel(text)
+            lab.setObjectName(name)
+            lab.setToolTip(tip)
+            return lab
+
+        def _row(label, field):
+            form.addRow(label, field)
+            self._cleanup_tip_widgets.extend([label, field])
+
+        self._cleanup_tip_widgets = [group]
+
+        despeckle_tip = self.tr(
+            "Turn on to remove tiny stray black specks, such as dirt or scanner noise. "
+            "Off by default. %1").replace("%1", only_1bit)
+        despeckle_size_tip = self.tr(
+            "Largest black speck despeckle will remove, in pixels at 600 dpi, "
+            "scaled to the image. Raising it removes larger spots; lowering it "
+            "leaves more of them. Default is 4 px at 600 dpi. "
+            "Used only when Despeckle is on. %1").replace("%1", only_1bit)
         self.checkCleanupDespeckle = QCheckBox(self.tr("Despeckle"), group)
         self.checkCleanupDespeckle.setObjectName("cleanupDespeckle")
-        self.spinCleanupDespeckle = _spin(
-            1, 200, opts.despeckle_size, " px",
-            self.tr("Remove 8-connected black specks of at most this many pixels (at 600 dpi)."))
+        self.checkCleanupDespeckle.setToolTip(despeckle_tip)
         self.checkCleanupDespeckle.setChecked(opts.despeckle)
-        row = QWidget(group)
-        row_l = QHBoxLayout(row)
-        row_l.setContentsMargins(0, 0, 0, 0)
-        row_l.addWidget(self.checkCleanupDespeckle)
-        row_l.addWidget(self.spinCleanupDespeckle)
-        row_l.addStretch(1)
-        form.addRow(row)
+        self.spinCleanupDespeckle = _spin(
+            1, 200, opts.despeckle_size, " px", despeckle_size_tip)
+        self.spinCleanupDespeckle.setObjectName("cleanupDespeckleSize")
+        _row(self.checkCleanupDespeckle, self.spinCleanupDespeckle)
 
+        fill_tip = self.tr(
+            "Turn on to fill tiny white holes that sit inside a solid black area, "
+            "such as dither speckles. Real gaps and counters are left alone. "
+            "On by default. %1").replace("%1", only_1bit)
         self.checkCleanupFill = QCheckBox(self.tr("Fill solid holes"), group)
         self.checkCleanupFill.setObjectName("cleanupFill")
+        self.checkCleanupFill.setToolTip(fill_tip)
         self.checkCleanupFill.setChecked(opts.fill)
         form.addRow(self.checkCleanupFill)
-        self.spinCleanupMaxHole = _spin(1, 10000, opts.max_hole, " px",
-            self.tr("Maximum hole area in pixels at 600 dpi (pdf-fill-solid --max-hole)."))
-        self.spinCleanupSurround = _spin(0, 1, opts.surround, "",
-            self.tr("Minimum black fraction of the 1-pixel ring around a hole (--surround)."),
-            is_float=True, decimals=2)
-        self.spinCleanupDensity = _spin(0, 1, opts.density, "",
-            self.tr("Minimum local black density around a hole (--density)."),
-            is_float=True, decimals=2)
-        self.spinCleanupWindow = _spin(3, 99, opts.window, " px",
-            self.tr("Density window in pixels at 600 dpi (--window)."))
-        form.addRow(self.tr("Max hole"), self.spinCleanupMaxHole)
-        form.addRow(self.tr("Surround"), self.spinCleanupSurround)
-        form.addRow(self.tr("Density"), self.spinCleanupDensity)
-        form.addRow(self.tr("Window"), self.spinCleanupWindow)
+        self._cleanup_tip_widgets.append(self.checkCleanupFill)
 
+        max_hole_tip = self.tr(
+            "Largest white hole that may be filled, in pixels at 600 dpi, "
+            "scaled by the square of the image dpi. Raising it fills bigger holes; "
+            "lowering it keeps more of them open. Default is 16 px at 600 dpi. "
+            "Used only when Fill solid holes is on. %1").replace("%1", only_1bit)
+        surround_tip = self.tr(
+            "How completely a hole must be enclosed by black (0 to 1) before it is filled. "
+            "Raising it is stricter and fills fewer holes; lowering it fills more, "
+            "including some that touch white space. Default is 0.85. "
+            "Used only when Fill solid holes is on. %1").replace("%1", only_1bit)
+        density_tip = self.tr(
+            "How black the neighborhood around a hole must be (0 to 1) before it is filled. "
+            "Raising it is stricter; lowering it fills holes in lighter areas. "
+            "Default is 0.6. Used only when Fill solid holes is on. %1").replace("%1", only_1bit)
+        window_tip = self.tr(
+            "Size of the neighborhood used for the density check, in pixels at 600 dpi, "
+            "scaled to the image. Raising it looks at a wider area; lowering it looks nearby. "
+            "Default is 15 px at 600 dpi. Used only when Fill solid holes is on. %1").replace("%1", only_1bit)
+        self.spinCleanupMaxHole = _spin(1, 10000, opts.max_hole, " px", max_hole_tip)
+        self.spinCleanupMaxHole.setObjectName("cleanupMaxHole")
+        self.spinCleanupSurround = _spin(0, 1, opts.surround, "", surround_tip,
+            is_float=True, decimals=2)
+        self.spinCleanupSurround.setObjectName("cleanupSurround")
+        self.spinCleanupDensity = _spin(0, 1, opts.density, "", density_tip,
+            is_float=True, decimals=2)
+        self.spinCleanupDensity.setObjectName("cleanupDensity")
+        self.spinCleanupWindow = _spin(3, 99, opts.window, " px", window_tip)
+        self.spinCleanupWindow.setObjectName("cleanupWindow")
+        _row(_label("cleanupLabelMaxHole", self.tr("Max hole"), max_hole_tip), self.spinCleanupMaxHole)
+        _row(_label("cleanupLabelSurround", self.tr("Surround"), surround_tip), self.spinCleanupSurround)
+        _row(_label("cleanupLabelDensity", self.tr("Density"), density_tip), self.spinCleanupDensity)
+        _row(_label("cleanupLabelWindow", self.tr("Window"), window_tip), self.spinCleanupWindow)
+
+        edges_tip = self.tr(
+            "Turn on to straighten jagged horizontal and vertical edges: fill small "
+            "white notches and optionally remove 1-pixel black bumps. "
+            "Curves and corners are left alone. On by default. %1").replace("%1", only_1bit)
         self.checkCleanupEdges = QCheckBox(self.tr("Straighten edges"), group)
         self.checkCleanupEdges.setObjectName("cleanupEdges")
+        self.checkCleanupEdges.setToolTip(edges_tip)
         self.checkCleanupEdges.setChecked(opts.edges)
         form.addRow(self.checkCleanupEdges)
-        self.spinCleanupEdgeMinRun = _spin(2, 200, opts.edge_min_run, " px",
-            self.tr("Minimum straight edge length in pixels at 600 dpi (--edge-min-run)."))
-        self.spinCleanupEdgeMaxNotch = _spin(1, 20, opts.edge_max_notch, " px",
-            self.tr("Maximum notch width filled along a straight edge (--edge-max-notch)."))
-        self.spinCleanupEdgePasses = _spin(1, 8, opts.edge_passes, "",
-            self.tr("Number of edge-straightening passes (--edge-passes)."))
+        self._cleanup_tip_widgets.append(self.checkCleanupEdges)
+
+        min_run_tip = self.tr(
+            "Shortest stretch of a straight edge that will be cleaned, in pixels at 600 dpi, "
+            "scaled to the image. Raising it only touches longer edges; lowering it "
+            "also touches shorter ones. Default is 12 px at 600 dpi. "
+            "Used only when Straighten edges is on. %1").replace("%1", only_1bit)
+        max_notch_tip = self.tr(
+            "Widest white notch on a straight edge that will be filled, in pixels. "
+            "Raising it fills deeper nicks; lowering it leaves more of them. "
+            "Default is 1 px. Used only when Straighten edges is on. %1").replace("%1", only_1bit)
+        passes_tip = self.tr(
+            "How many times to repeat edge straightening. Raising it can catch leftovers "
+            "after the first pass; lowering it does less work. Default is 2. "
+            "Used only when Straighten edges is on. %1").replace("%1", only_1bit)
+        bumps_tip = self.tr(
+            "Turn on to also remove isolated 1-pixel black bumps on straight edges. "
+            "On by default. Used only when Straighten edges is on. %1").replace("%1", only_1bit)
+        self.spinCleanupEdgeMinRun = _spin(2, 200, opts.edge_min_run, " px", min_run_tip)
+        self.spinCleanupEdgeMinRun.setObjectName("cleanupEdgeMinRun")
+        self.spinCleanupEdgeMaxNotch = _spin(1, 20, opts.edge_max_notch, " px", max_notch_tip)
+        self.spinCleanupEdgeMaxNotch.setObjectName("cleanupEdgeMaxNotch")
+        self.spinCleanupEdgePasses = _spin(1, 8, opts.edge_passes, "", passes_tip)
+        self.spinCleanupEdgePasses.setObjectName("cleanupEdgePasses")
         self.checkCleanupBumps = QCheckBox(self.tr("Remove 1-px bumps"), group)
         self.checkCleanupBumps.setObjectName("cleanupBumps")
         self.checkCleanupBumps.setChecked(opts.edge_bumps)
-        self.checkCleanupBumps.setToolTip(self.tr(
-            "Remove isolated 1-pixel black bumps on straight edges (off is --no-bumps)."))
-        form.addRow(self.tr("Min run"), self.spinCleanupEdgeMinRun)
-        form.addRow(self.tr("Max notch"), self.spinCleanupEdgeMaxNotch)
-        form.addRow(self.tr("Passes"), self.spinCleanupEdgePasses)
+        self.checkCleanupBumps.setToolTip(bumps_tip)
+        _row(_label("cleanupLabelMinRun", self.tr("Min run"), min_run_tip), self.spinCleanupEdgeMinRun)
+        _row(_label("cleanupLabelMaxNotch", self.tr("Max notch"), max_notch_tip), self.spinCleanupEdgeMaxNotch)
+        _row(_label("cleanupLabelPasses", self.tr("Passes"), passes_tip), self.spinCleanupEdgePasses)
         form.addRow(self.checkCleanupBumps)
+        self._cleanup_tip_widgets.append(self.checkCleanupBumps)
 
         self._cleanup_widgets = {
             "fill": [self.spinCleanupMaxHole, self.spinCleanupSurround,
@@ -1063,6 +1129,7 @@ class MainWindow(QMainWindow):
                     self.spinCleanupEdgeMaxNotch, self.spinCleanupEdgePasses):
             box.valueChanged.connect(self._on_cleanup_setting_changed)
         self._sync_cleanup_enabled()
+        self._fit_cleanup_form_labels(form)
 
         advanced = getattr(self.ui, "verticalLayout_5", None)
         if advanced is not None:
@@ -1077,7 +1144,31 @@ class MainWindow(QMainWindow):
             self.ui.tabAdvanced.layout().addWidget(group)
         self.cleanupGroup = group
 
+    def _fit_cleanup_form_labels(self, form):
+        """Make the label column wide enough for every checkbox and label.
+
+        Widths come from each widget's size hint, so a long checkbox such as
+        Despeckle is not drawn on top of the field next to it.
+        """
+        try:
+            role = form.ItemRole.LabelRole
+        except AttributeError:
+            role = form.LabelRole
+        labels = []
+        widest = 0
+        for i in range(form.rowCount()):
+            item = form.itemAt(i, role)
+            widget = item.widget() if item is not None else None
+            if widget is None:
+                continue
+            labels.append(widget)
+            widest = max(widest, int(widget.sizeHint().width()))
+        for widget in labels:
+            if int(widget.minimumWidth() or 0) < widest:
+                widget.setMinimumWidth(widest)
+
     def _cleanup_settings_from_ui(self):
+
         from krop.cleanup import CleanupSettings
         return CleanupSettings(
             despeckle=self.checkCleanupDespeckle.isChecked(),
