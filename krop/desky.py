@@ -442,9 +442,13 @@ def encode_gray_flate(arr, bits, max_err=None, neutral_tol=0, level=9):
     if parms:
         keys["DecodeParms"] = _parms_pdf(parms)
     over = max_err is not None and mx > int(max_err)
-    return _blob(
+    out = _blob(
         data, keys, "Flate", None, mx, mean, over, chroma=chroma, decode_parms=parms,
         p995=p995, flate_raw=raw, flate_level=int(level))
+    out["plane"] = np.ascontiguousarray(q, dtype=np.uint8)
+    out["plane_kind"] = "gray"
+    out["plane_bits"] = int(bits)
+    return out
 
 
 def encode_indexed(arr, n, min_frac=1e-4, max_err=None, level=9):
@@ -466,10 +470,14 @@ def encode_indexed(arr, n, min_frac=1e-4, max_err=None, level=9):
     if parms:
         keys["DecodeParms"] = _parms_pdf(parms)
     over = max_err is not None and mx > int(max_err)
-    return _blob(
+    out = _blob(
         data, keys, "Flate", None, mx, mean, over,
         decode_parms=parms, palette=pal.astype(np.uint8).tobytes(), palette_last=last,
         p995=p995, flate_raw=raw, flate_level=int(level))
+    out["plane"] = np.ascontiguousarray(idx, dtype=np.uint8)
+    out["plane_kind"] = "indexed"
+    out["palette_arr"] = pal.astype(np.uint8)
+    return out
 
 
 def jpeg_is_complete(data):
@@ -618,33 +626,30 @@ def jbig2_encode_bw(bw_image):
             pass
 
 
-def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, max_err=None):
-    """Otsu (pdf-to-jbig2.py) then JBIG2 or CCITT group 4 (pdf-hardcrop.ccitt_encode)."""
+def encode_bilevel_plane(white, prefer_jbig2=False, thresh=None, max_err=0, mean=0.0, p995=0.0, over=False):
+    """JBIG2 or CCITT from an already-thresholded 0/255 (or 0/1) plane. No decode or compare."""
     from PIL import Image
-    rgb = _as_rgb(arr)
-    g, _chroma = _luma_and_chroma(rgb)
-    t = fixed_thresh if fixed_thresh is not None else otsu(g)
-    ink = despeckle(g <= t, despeckle_n)
-    bw = Image.fromarray(((~ink) * 255).astype(np.uint8)).convert("1")
-    height, width = g.shape
+    white = np.ascontiguousarray(white)
+    if white.ndim == 3:
+        white = white[..., 0]
+    if white.dtype != np.uint8:
+        white = white.astype(np.uint8)
+    if white.max() <= 1:
+        white = (white * 255).astype(np.uint8)
+    height, width = int(white.shape[0]), int(white.shape[1])
+    bw = Image.fromarray(white).convert("1")
     white = np.array(bw.convert("L"), dtype=np.uint8)
     if white.shape != (height, width):
         white = white.reshape(height, width)
-    stage("quantize")
-    mx, mean, p995 = _gray_against_color(white, rgb)
-    stage("compare")
-    over = max_err is not None and mx > int(max_err)
     recon = np.repeat(white[:, :, None], 3, axis=2)
     if prefer_jbig2:
         data = jbig2_encode_bw(bw)
         stage("jbig2")
         if data:
             keys = _image_keys(width, height, 1, "/DeviceGray", "/JBIG2Decode")
-            return _blob(data, keys, "JBIG2", recon, mx, mean, over, thresh=t, p995=p995)
+            return _blob(data, keys, "JBIG2", recon, max_err, mean, over, thresh=thresh, p995=p995)
     tmp = tempfile.mkdtemp()
     try:
-        # Pillow's Group 4 is min-is-white. PDF's default fax decode is the
-        # other way, so the samples passed in are inverted.
         data = ccitt_encode((255 - white).astype(np.uint8), -1, False, tmp)
     except Exception:
         data = None
@@ -661,10 +666,31 @@ def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, ma
         raw = np.packbits(np.array(bw) == 0, axis=1).tobytes()
         data = zlib.compress(raw, 9)
         keys = _image_keys(width, height, 1, "/DeviceGray", "/FlateDecode")
-        return _blob(data, keys, "Flate", recon, mx, mean, over, thresh=t, p995=p995)
+        return _blob(data, keys, "Flate", recon, max_err, mean, over, thresh=thresh, p995=p995)
     parms = "<< /K -1 /Columns %d /Rows %d >>" % (width, height)
     keys = _image_keys(width, height, 1, "/DeviceGray", "/CCITTFaxDecode", {"DecodeParms": parms})
-    return _blob(data, keys, "CCITT", recon, mx, mean, over, thresh=t, p995=p995)
+    return _blob(data, keys, "CCITT", recon, max_err, mean, over, thresh=thresh, p995=p995)
+
+
+def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, max_err=None):
+    """Otsu (pdf-to-jbig2.py) then JBIG2 or CCITT group 4 (pdf-hardcrop.ccitt_encode)."""
+    from PIL import Image
+    rgb = _as_rgb(arr)
+    g, _chroma = _luma_and_chroma(rgb)
+    t = fixed_thresh if fixed_thresh is not None else otsu(g)
+    ink = despeckle(g <= t, despeckle_n)
+    bw = Image.fromarray(((~ink) * 255).astype(np.uint8)).convert("1")
+    height, width = g.shape
+    white = np.array(bw.convert("L"), dtype=np.uint8)
+    if white.shape != (height, width):
+        white = white.reshape(height, width)
+    stage("quantize")
+    mx, mean, p995 = _gray_against_color(white, rgb)
+    stage("compare")
+    over = max_err is not None and mx > int(max_err)
+    return encode_bilevel_plane(
+        white, prefer_jbig2=prefer_jbig2, thresh=t,
+        max_err=mx, mean=mean, p995=p995, over=over)
 
 
 # --- pdf-hardcrop.py encode path ------------------------------------------

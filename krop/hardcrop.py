@@ -472,6 +472,9 @@ class HardCropper:
         self.tmp = tempfile.mkdtemp(prefix="krop-hardcrop-")
         self.stats = dict(kept=0, cropped=0, removed=0, skipped=0, before=0, after=0)
         self.seen_src, self.seen_new = set(), set()
+        self.image_crops = []
+        self._page_no = 0
+        self._img_i = 0
 
     def cleanup(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -669,18 +672,21 @@ class HardCropper:
         tag = f"  {where}: {nm} {W}x{H} {enc} {size:,} B"
         r = self.pixel_rect(ctm, vis, W, H)
         if r is None:
-            self.log(f"{tag}: skipped (degenerate matrix)", force=True); self.stats["skipped"] += 1; return None
+            self.log(f"{tag}: skipped (degenerate matrix)", force=True); self.stats["skipped"] += 1
+            self._record_crop(W, H, (0, 0, W, H)); return None
         L, T, R, B = r
         if R <= L or B <= T:
             self.log(f"{tag}: removed (outside visible area)"); self.stats["removed"] += 1
             return "remove"
         if r == (0, 0, W, H):
             self.log(f"{tag}: kept (fully visible)"); self.stats["kept"] += 1
+            self._record_crop(W, H, r)
             self.count_after(xo); return None
         try:
             new, (L, T, R, B) = self.new_image(xo, r)
         except Exception as e:
             self.log(f"{tag}: skipped ({e})", force=True); self.stats["skipped"] += 1
+            self._record_crop(W, H, (0, 0, W, H))
             try:
                 self.count_after(xo)
             except Exception:
@@ -690,6 +696,7 @@ class HardCropper:
         self.count_after(new)
         self.log(f"{tag}: cropped to [{L},{T},{R},{B}] {R-L}x{B-T}, {nsize:,} B")
         self.stats["cropped"] += 1
+        self._record_crop(W, H, (L, T, R, B))
         name = None
         for k, v in new_xobj.items():
             if v.objgen == new.objgen: name = k
@@ -705,8 +712,23 @@ class HardCropper:
         if st.objgen not in self.seen_new:
             self.seen_new.add(st.objgen); self.stats["after"] += len(st.read_raw_bytes())
 
+    def _record_crop(self, W, H, rect, present=True):
+        """Remember the source-pixel rect of one image that remains in the output."""
+        if not present:
+            return
+        L, T, R, B = rect
+        self.image_crops.append({
+            "page": int(self._page_no),
+            "index": int(self._img_i),
+            "src_w": int(W), "src_h": int(H),
+            "rect": (int(L), int(T), int(R), int(B)),
+        })
+        self._img_i += 1
+
     def page(self, i, page):
         try:
+            self._page_no = i + 1
+            self._img_i = 0
             mb = rect(page.mediabox)
             try:
                 cb = rect(page.cropbox)
@@ -785,6 +807,7 @@ def hardcrop_file(path):
     if hc is None:
         return None
     s = hc.stats
+    s["image_crops"] = list(hc.image_crops)
     hc.log("images: %d cropped, %d kept, %d removed, %d skipped; image bytes %s -> %s" % (
         s["cropped"], s["kept"], s["removed"], s["skipped"],
         f"{s['before']:,}", f"{s['after']:,}"), force=True)

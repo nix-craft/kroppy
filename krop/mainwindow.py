@@ -814,12 +814,14 @@ class MainWindow(QMainWindow):
                     os.remove(fp.name)
             else:
                 cropper.writeToFile(outputFileName)
+            crop_rects = None
             if self.ui.checkHardCrop.isChecked():
                 self._saveStep(progress, self.tr("Hard cropping images..."), 8)
-                self.hardCropFile(outputFileName)
+                crop_rects = self.hardCropFile(outputFileName)
             self._saveStep(progress, self.tr("Encoding images..."), 15)
             self._applyChosenEncodings(outputFileName, source_pages=list(pages),
-                                       progress=self._saveEncodeProgress(progress))
+                                       progress=self._saveEncodeProgress(progress),
+                                       crop_rects=crop_rects)
             self._saveStep(progress, self.tr("Done"), 100)
             from krop.activitylog import note_clean_save
             note_clean_save()
@@ -928,7 +930,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _applyChosenEncodings(self, outputFileName, source_pages=None, progress=None):
+    def _applyChosenEncodings(self, outputFileName, source_pages=None, progress=None, crop_rects=None):
         """After hard crop, encode each image to its Analysis target, then optionally dedup."""
         try:
             from krop.pdfimage import apply_targets_to_file
@@ -945,7 +947,7 @@ class MainWindow(QMainWindow):
                     log("SAVE", "could not read Analysis targets: %r" % err)
             apply_targets_to_file(
                 outputFileName, plan, source_pages=source_pages, dedup=dedup,
-                progress=progress)
+                progress=progress, crop_rects=crop_rects)
         except Exception as err:
             import traceback
             log("ERROR", "chosen encodings not applied: %r\n%s" % (
@@ -955,10 +957,12 @@ class MainWindow(QMainWindow):
         """Physically crop embedded images to the visible box. Never fails the save."""
         try:
             from krop.hardcrop import hardcrop_file
-            hardcrop_file(outputFileName)
+            stats = hardcrop_file(outputFileName)
+            return (stats or {}).get("image_crops") or []
         except Exception as err:
             log("HARD", "hard crop failed: %r" % err)
             sys.stderr.write("kroppy: hard crop failed (%s); output left as cropped by kroppy\n" % err)
+            return []
 
     def slotZoomIn(self):
         self.ui.actionFitInView.setChecked(False)

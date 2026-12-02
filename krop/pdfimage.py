@@ -42,8 +42,34 @@ def pymupdf_version():
     return tuple(parts)
 
 
+def _compact_plane(encoded):
+    """Keep a compact decoded plane so Save can crop it after a hard crop.
+
+    The full RGB reconstruction is dropped. Bilevel is a 0/255 plane plus the
+    threshold; gray and indexed keep their already-quantized 2-D arrays.
+    """
+    if encoded.get("plane") is not None:
+        return
+    recon = encoded.get("recon")
+    if recon is None:
+        return
+    try:
+        import numpy as np
+        plane = recon[..., 0] if getattr(recon, "ndim", 0) == 3 else recon
+        encoded["plane"] = np.ascontiguousarray(plane, dtype=np.uint8)
+        bpc = encoded.get("keys", {}).get("BitsPerComponent")
+        codec = str(encoded.get("codec") or "")
+        if codec in ("JBIG2", "CCITT") or str(bpc) in ("1", "1"):
+            encoded["plane_kind"] = "bilevel"
+        else:
+            encoded.setdefault("plane_kind", "gray")
+    except Exception:
+        pass
+
+
 def remember(path, xref, target, encoded, entry, stages=None):
     stored = dict(encoded)
+    _compact_plane(stored)
     stored.pop("recon", None)
     _CACHE[(os.path.abspath(path), int(xref), str(target))] = {
         "encoded": stored, "entry": entry, "stages": list(stages or []),
@@ -192,7 +218,7 @@ def _source_page_for(out_page, source_pages):
         return None
 
 
-def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, progress=None):
+def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, progress=None, crop_rects=None):
     """Encode each output image to its Analysis target after hard crop, then install.
 
     Matching is by source page and image order, because a hard crop rewrites
@@ -269,6 +295,17 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
                 n_after = len(cached["data"])
                 log("SAVE", "reused %s target=%s cached preview stream (crop unchanged) %s → size=%s (%d bytes)" % (
                     prefix, target, before, _fmt_size(n_after), n_after))
+                reused += 1
+                armed += 1
+                continue
+            rect = _crop_rect_for(img, crop_rects)
+            cropped = crop_cached_encoding(cached, rect, target) if rect else None
+            if cropped and cropped.get("data"):
+                arm_save(img.get("sha"), cropped)
+                n_after = len(cropped["data"])
+                log("SAVE", "reused (cropped cached bitmap) %s target=%s time=%.3fs rect=%s → size=%s (%d bytes)" % (
+                    prefix, target, float(cropped.get("crop_ms") or 0), rect,
+                    _fmt_size(n_after), n_after))
                 reused += 1
                 armed += 1
                 continue
@@ -377,6 +414,105 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
         applied, armed, reused, skipped, pending_now, errors,
         _fmt_size(before_size), _fmt_size(after_size), before_size, after_size))
     return applied
+
+
+def _crop_rect_for(img, crop_rects):
+    """(L, T, R, B) in source-image pixels for this output image, or None."""
+    if not crop_rects:
+        return None
+    page = int(img.get("page") or 0)
+    index = int(img.get("index") or 0)
+    for rec in crop_rects:
+        try:
+            if int(rec.get("page") or 0) == page and int(rec.get("index") or 0) == index:
+                rect = rec.get("rect")
+                if rect and len(rect) == 4:
+                    return tuple(int(v) for v in rect)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def crop_cached_encoding(cached, rect, target):
+    """Crop a cached decoded plane and re-encode only the final stream.
+
+    Used after a hard crop: the JPEG decode, quantize and compare are skipped.
+    Returns a new encoding dict, or None when this target cannot be cropped
+    from the cache (caller should re-encode from the cropped output).
+    """
+    import time
+    t0 = time.perf_counter()
+    try:
+        import numpy as np
+        from krop.desky import encode_bilevel_plane, flate_best, pack_indexed, _image_keys, _parms_pdf, _blob
+    except Exception:
+        return None
+    plane = cached.get("plane")
+    if plane is None:
+        _compact_plane(cached)
+        plane = cached.get("plane")
+    if plane is None:
+        return None
+    try:
+        L, T, R, B = [int(v) for v in rect]
+    except (TypeError, ValueError):
+        return None
+    h, w = int(plane.shape[0]), int(plane.shape[1])
+    if L < 0 or T < 0 or R > w or B > h or R <= L or B <= T:
+        return None
+    cropped = np.ascontiguousarray(plane[T:B, L:R])
+    tid = str(target)
+    kind = cached.get("plane_kind")
+    out = None
+    try:
+        if tid in ("jbig2", "1bpp") or kind == "bilevel":
+            out = encode_bilevel_plane(
+                cropped, prefer_jbig2=(tid == "jbig2"), thresh=cached.get("thresh"))
+        elif tid in ("gray-2", "gray-4", "gray-8") or kind == "gray":
+            bits = int(cached.get("plane_bits") or (tid.split("-")[1] if tid.startswith("gray-") else 8))
+            bpc = 8 if bits >= 8 else bits
+            rows = np.ascontiguousarray(pack_indexed(cropped, bpc))
+            data, parms, raw = flate_best(rows, bpc, cropped.shape[1], level=9)
+            keys = _image_keys(cropped.shape[1], cropped.shape[0], bpc, "/DeviceGray", "/FlateDecode")
+            if parms:
+                keys["DecodeParms"] = _parms_pdf(parms)
+            out = _blob(data, keys, "Flate", None, 0, 0.0, False, decode_parms=parms,
+                        flate_raw=raw, flate_level=9)
+            out["plane"] = cropped
+            out["plane_kind"] = "gray"
+            out["plane_bits"] = bits
+        elif tid.startswith("indexed-") or kind == "indexed":
+            pal = cached.get("palette_arr")
+            if pal is None and cached.get("palette"):
+                pal = np.frombuffer(cached.get("palette"), dtype=np.uint8).reshape(-1, 3)
+            if pal is None:
+                return None
+            last = int(cached.get("palette_last") or max(0, len(pal) - 1))
+            bpc = 4 if len(pal) <= 16 else 8
+            rows = np.ascontiguousarray(pack_indexed(cropped, bpc))
+            data, parms, raw = flate_best(rows, bpc, cropped.shape[1], level=9)
+            hexpal = np.ascontiguousarray(pal, dtype=np.uint8).tobytes().hex().upper()
+            space = "[/Indexed /DeviceRGB %d <%s>]" % (last, hexpal)
+            keys = _image_keys(cropped.shape[1], cropped.shape[0], bpc, space, "/FlateDecode")
+            if parms:
+                keys["DecodeParms"] = _parms_pdf(parms)
+            out = _blob(data, keys, "Flate", None, 0, 0.0, False,
+                        decode_parms=parms, palette=np.ascontiguousarray(pal, dtype=np.uint8).tobytes(),
+                        palette_last=last, flate_raw=raw, flate_level=9)
+            out["plane"] = cropped
+            out["plane_kind"] = "indexed"
+        else:
+            return None
+    except Exception:
+        return None
+    if not out or not out.get("data"):
+        return None
+    out["crop_ms"] = time.perf_counter() - t0
+    out["cropped_from_cache"] = True
+    if "thresh" in cached and "thresh" not in out:
+        out["thresh"] = cached.get("thresh")
+    return out
+
 
 
 def _report(progress, label, done, total):
