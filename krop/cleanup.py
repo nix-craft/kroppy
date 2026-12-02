@@ -359,3 +359,84 @@ def log_cleanup(page, xref, stats, skipped=None):
         ))
     except Exception:
         pass
+
+
+# Buttons stay disabled until an image is already on a 1-bit target.
+# Do not auto-switch color or gray pages; the user picks JBIG2/CCITT first.
+HINT_NEED_STEPS = (
+    "Turn on Despeckle, Fill solid holes, or Straighten edges first.")
+HINT_NEED_ONEBIT = (
+    "Set images to a 1-bit target (JBIG2/CCITT) first, "
+    "e.g. Target for all images = 1bpp")
+
+
+def is_bilevel_target(target_id, image=None):
+    """True if the current target is 1-bit (jbig2, 1bpp/CCITT, or keep of one)."""
+    tid = str(target_id or "")
+    if tid in ("jbig2", "1bpp", "ccitt"):
+        return True
+    if tid == "keep" and image is not None:
+        filt = str(image.get("filter_name") or image.get("filter") or "").upper()
+        if "JBIG2" in filt or "CCITT" in filt:
+            return True
+        kind = str(image.get("kind") or "").lower()
+        if kind in ("bilevel", "bw", "1bit", "1bpp"):
+            return True
+        try:
+            if int(image.get("bpp") or 0) == 1:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
+def image_target(image, choices=None):
+    """The target currently chosen for this image."""
+    image = image or {}
+    xref = image.get("xref")
+    share = image.get("share_key") or ""
+    if choices:
+        for key in (share, str(xref) if xref is not None else ""):
+            if key and choices.get(key):
+                return choices.get(key)
+    return image.get("chosen_target") or image.get("target") or "keep"
+
+
+def bilevel_work_target(image, target_id):
+    """Encode target used when running cleanup. keep of a 1-bit image stays 1-bit."""
+    tid = str(target_id or "")
+    if tid in ("jbig2", "1bpp", "ccitt"):
+        return "jbig2" if tid == "jbig2" else "1bpp"
+    if tid == "keep" and image is not None:
+        filt = str(image.get("filter_name") or image.get("filter") or "").upper()
+        if "JBIG2" in filt:
+            return "jbig2"
+        return "1bpp"
+    return tid or "jbig2"
+
+
+def format_action_results(scope, rows, skipped, wall_ms):
+    """Plain-text summary of a Clean up this page / all pages run."""
+    n = len(rows or [])
+    scope_label = "this page" if scope == "page" else "all pages"
+    noun = "image" if n == 1 else "images"
+    lines = ["Cleaned %d %s (%s) in %.0f ms" % (n, noun, scope_label, float(wall_ms or 0))]
+    tot_d = tot_f = tot_s = 0
+    for row in rows or []:
+        d = int(row.get("despeckled") or 0)
+        f = int(row.get("filled") or 0)
+        s = int(row.get("straightened") or 0)
+        tot_d += d
+        tot_f += f
+        tot_s += s
+        lines.append(
+            "page %s xref %s  despeckled=%s  filled=%s  straightened=%s  %.0fms" % (
+                row.get("page"), row.get("xref"), d, f, s, float(row.get("ms") or 0)))
+    if rows:
+        lines.append("total  despeckled=%s  filled=%s  straightened=%s" % (tot_d, tot_f, tot_s))
+    nskip = len(skipped or [])
+    if nskip:
+        skip_noun = "image" if nskip == 1 else "images"
+        lines.append("skipped %d %s (not 1-bit)" % (nskip, skip_noun))
+    return "\n".join(lines)
+

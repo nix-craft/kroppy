@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Feature:** The Advanced Cleanup group has Clean up this page and Clean up all pages buttons, plus a results area for the last run. Each button runs the checked steps (despeckle, fill, then edges) on images that already have a 1-bit target (JBIG2 or CCITT), shows progress, installs the cleaned preview, and keeps it for Save. A button is disabled when it has nothing to do — no cleanup step is on, or there is no 1-bit image in scope — with a hint to set a 1-bit target first, for example Target for all images = 1bpp. It does not switch color or gray pages to 1-bit on its own.
+
 - **Fix:** The Despeckle checkbox is now on its own full-width row, with a Speck size box on the row below, matching Fill solid holes and Straighten edges. Putting the checkbox in the form's label column squeezed it on macOS, where labels are right-aligned, so only a bare box showed next to the 4 px size box.
 
 - **Fix:** Spin boxes and combo boxes on the Basic and Advanced tabs, including Cleanup, ignore the mouse wheel unless the control has been clicked or tabbed into. An unfocused wheel scrolls the settings panel instead of changing a value.

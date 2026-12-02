@@ -958,7 +958,8 @@ class MainWindow(QMainWindow):
         """Cleanup group on the Advanced tab: despeckle, fill holes, straighten edges."""
         from krop.qt import (
             QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox,
-            QLabel, QSizePolicy, QSpinBox,
+            QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
+            QPushButton, QSizePolicy, QSpinBox, QWidget,
         )
         from krop.cleanup import load_settings, save_settings
 
@@ -1116,6 +1117,91 @@ class MainWindow(QMainWindow):
         form.addRow(self.checkCleanupBumps)
         self._cleanup_tip_widgets.append(self.checkCleanupBumps)
 
+        this_tip = self.tr(
+            "Run the checked cleanup steps on this page's 1-bit images "
+            "(JBIG2 or CCITT) now, in order: despeckle, fill solid holes, "
+            "then straighten edges. The cleaned preview is drawn on the page "
+            "and kept so Save can reuse it. Pages that are not 1-bit are skipped.")
+        all_tip = self.tr(
+            "Run the checked cleanup steps on every 1-bit image in the document "
+            "(JBIG2 or CCITT) now, in order: despeckle, fill solid holes, "
+            "then straighten edges. The cleaned preview is drawn on the page "
+            "you are viewing and kept so Save can reuse it. Images that are "
+            "not 1-bit are skipped.")
+        self.btnCleanupPage = QPushButton(self.tr("Clean up this page"), group)
+        self.btnCleanupPage.setObjectName("cleanupThisPage")
+        self.btnCleanupPage.setToolTip(this_tip)
+        self.btnCleanupAll = QPushButton(self.tr("Clean up all pages"), group)
+        self.btnCleanupAll.setObjectName("cleanupAllPages")
+        self.btnCleanupAll.setToolTip(all_tip)
+        self._cleanup_this_tip = this_tip
+        self._cleanup_all_tip = all_tip
+        buttons = QWidget(group)
+        buttons.setObjectName("cleanupActionButtons")
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.btnCleanupPage)
+        row.addWidget(self.btnCleanupAll)
+        form.addRow(buttons)
+        self._cleanup_tip_widgets.extend(
+            [self.btnCleanupPage, self.btnCleanupAll])
+
+        self.labelCleanupHint = QLabel(group)
+        self.labelCleanupHint.setObjectName("cleanupHint")
+        self.labelCleanupHint.setWordWrap(True)
+        self.labelCleanupHint.setToolTip(self.tr(
+            "Shown when a cleanup button cannot run: either no cleanup step "
+            "is turned on, or there is no 1-bit (JBIG2/CCITT) image for it "
+            "to work on. Set a 1-bit target first, for example with "
+            "Target for all images = 1bpp."))
+        form.addRow(self.labelCleanupHint)
+        self._cleanup_tip_widgets.append(self.labelCleanupHint)
+
+        self.barCleanupProgress = QProgressBar(group)
+        self.barCleanupProgress.setObjectName("cleanupProgress")
+        self.barCleanupProgress.setVisible(False)
+        self.barCleanupProgress.setTextVisible(True)
+        self.barCleanupProgress.setToolTip(self.tr(
+            "Progress of the cleanup run that is in progress."))
+        form.addRow(self.barCleanupProgress)
+
+        self.textCleanupResults = QPlainTextEdit(group)
+        self.textCleanupResults.setObjectName("cleanupResults")
+        self.textCleanupResults.setReadOnly(True)
+        self.textCleanupResults.setUndoRedoEnabled(False)
+        self.textCleanupResults.setToolTip(self.tr(
+            "Results of the last cleanup run: for each page and image, how "
+            "many pixels were despeckled, filled, and straightened, and how "
+            "long that image took, plus a total and any pages skipped because "
+            "they were not 1-bit."))
+        try:
+            wrap = self.textCleanupResults.LineWrapMode.WidgetWidth
+        except AttributeError:
+            wrap = self.textCleanupResults.WidgetWidth
+        self.textCleanupResults.setLineWrapMode(wrap)
+        try:
+            expanding = QSizePolicy.Policy.Expanding
+        except AttributeError:
+            expanding = QSizePolicy.Expanding
+        self.textCleanupResults.setSizePolicy(expanding, expanding)
+        metrics = self.textCleanupResults.fontMetrics()
+        self.textCleanupResults.setMinimumHeight(int(metrics.lineSpacing()) * 5 + 8)
+        self.textCleanupResults.setPlaceholderText(self.tr(
+            "Results of the last cleanup run appear here."))
+        form.addRow(self.textCleanupResults)
+        self._cleanup_tip_widgets.append(self.textCleanupResults)
+
+        self.btnCleanupPage.clicked.connect(
+            lambda *_a: self._run_cleanup_action("page"))
+        self.btnCleanupAll.clicked.connect(
+            lambda *_a: self._run_cleanup_action("all"))
+        self._cleanup_running = False
+        self._cleanup_job = None
+        panel = getattr(self, "analysisPanel", None)
+        if panel is not None and hasattr(panel, "cleanup_job_finished"):
+            panel.cleanup_job_finished.connect(self._on_cleanup_job_finished)
+        self._sync_cleanup_actions()
+
         self._cleanup_widgets = {
             "fill": [self.spinCleanupMaxHole, self.spinCleanupSurround,
                      self.spinCleanupDensity, self.spinCleanupWindow],
@@ -1172,6 +1258,7 @@ class MainWindow(QMainWindow):
             box.setEnabled(self.checkCleanupFill.isChecked())
         for box in widgets.get("edges") or []:
             box.setEnabled(self.checkCleanupEdges.isChecked())
+        self._sync_cleanup_actions()
 
     def _on_cleanup_setting_changed(self, *_args):
         from krop.cleanup import save_settings
@@ -1193,6 +1280,275 @@ class MainWindow(QMainWindow):
                 viewer.clearPreviews()
             except Exception:
                 pass
+        try:
+            self._updatePreview()
+        except Exception:
+            pass
+
+    def _cleanup_steps_on(self):
+        for box in (getattr(self, "checkCleanupDespeckle", None),
+                    getattr(self, "checkCleanupFill", None),
+                    getattr(self, "checkCleanupEdges", None)):
+            if box is not None and box.isChecked():
+                return True
+        return False
+
+    def _cleanup_collect_images(self, scope):
+        """Return (eligible, skipped) for a cleanup action. Never changes targets."""
+        from krop.cleanup import bilevel_work_target, image_target, is_bilevel_target
+        panel = getattr(self, "analysisPanel", None)
+        viewer = getattr(self, "viewer", None)
+        page_no = 1
+        if viewer is not None:
+            try:
+                page_no = int(viewer.currentPageIndex) + 1
+            except Exception:
+                page_no = 1
+        eligible = []
+        skipped = []
+        if panel is None or not hasattr(panel, "_iter_images"):
+            return eligible, skipped
+        choices = getattr(panel, "_choices", None) or {}
+        seen = set()
+        for im in panel._iter_images():
+            xref = im.get("xref")
+            if xref is None or xref in seen:
+                continue
+            seen.add(xref)
+            try:
+                im_page = int(im.get("page") or 0)
+            except (TypeError, ValueError):
+                im_page = 0
+            if scope == "page" and im_page != page_no:
+                continue
+            tid = image_target(im, choices)
+            if is_bilevel_target(tid, im):
+                eligible.append((im, bilevel_work_target(im, tid), tid))
+            else:
+                skipped.append((im, tid))
+        return eligible, skipped
+
+    def _sync_cleanup_actions(self):
+        """Enable or disable the cleanup buttons from current targets and steps."""
+        page_btn = getattr(self, "btnCleanupPage", None)
+        all_btn = getattr(self, "btnCleanupAll", None)
+        hint = getattr(self, "labelCleanupHint", None)
+        if page_btn is None or all_btn is None:
+            return
+        from krop.cleanup import HINT_NEED_ONEBIT, HINT_NEED_STEPS
+        running = bool(getattr(self, "_cleanup_running", False))
+        steps = self._cleanup_steps_on()
+        page_ok, _page_skip = self._cleanup_collect_images("page")
+        all_ok, _all_skip = self._cleanup_collect_images("all")
+        can_page = (not running) and steps and bool(page_ok)
+        can_all = (not running) and steps and bool(all_ok)
+        page_btn.setEnabled(can_page)
+        all_btn.setEnabled(can_all)
+        this_tip = getattr(self, "_cleanup_this_tip", "") or page_btn.toolTip()
+        all_tip = getattr(self, "_cleanup_all_tip", "") or all_btn.toolTip()
+        if running:
+            why = self.tr("Cleanup is running.")
+            page_btn.setToolTip(why)
+            all_btn.setToolTip(why)
+        else:
+            if not steps:
+                page_why = self.tr(
+                    "Nothing to do: turn on Despeckle, Fill solid holes, or Straighten edges.")
+                all_why = page_why
+            else:
+                page_why = self.tr(
+                    "Nothing to do on this page: set its images to a 1-bit target "
+                    "(JBIG2/CCITT) first, e.g. Target for all images = 1bpp.")
+                all_why = self.tr(
+                    "Nothing to do: set images to a 1-bit target (JBIG2/CCITT) first, "
+                    "e.g. Target for all images = 1bpp.")
+            page_btn.setToolTip(this_tip if can_page else page_why)
+            all_btn.setToolTip(all_tip if can_all else all_why)
+        if hint is not None:
+            if running:
+                hint.setVisible(False)
+            elif not steps:
+                hint.setText(HINT_NEED_STEPS)
+                hint.setVisible(True)
+            elif not can_all:
+                hint.setText(HINT_NEED_ONEBIT)
+                hint.setVisible(True)
+            elif not can_page:
+                hint.setText(HINT_NEED_ONEBIT)
+                hint.setVisible(True)
+            else:
+                hint.clear()
+                hint.setVisible(False)
+
+    def _run_cleanup_action(self, scope):
+        """Run the checked cleanup steps on 1-bit images for this page or all pages."""
+        import time
+        from krop.cleanup import log_cleanup, save_settings, set_active
+        from krop.activitylog import log
+        if getattr(self, "_cleanup_running", False):
+            return
+        try:
+            opts = self._cleanup_settings_from_ui()
+            save_settings(opts)
+            set_active(opts)
+        except Exception:
+            opts = None
+        if not self._cleanup_steps_on():
+            self._sync_cleanup_actions()
+            return
+        eligible, skipped = self._cleanup_collect_images(scope)
+        if not eligible:
+            self._sync_cleanup_actions()
+            return
+        self._cleanup_running = True
+        self._cleanup_job = {
+            "scope": "page" if scope == "page" else "all",
+            "pending": set(),
+            "rows": [],
+            "skipped": skipped,
+            "t0": time.perf_counter(),
+        }
+        bar = getattr(self, "barCleanupProgress", None)
+        if bar is not None:
+            bar.setVisible(True)
+            bar.setMaximum(max(1, len(eligible)))
+            bar.setValue(0)
+        self._sync_cleanup_actions()
+
+        runner = getattr(self, "_cleanup_action_runner", None)
+        if runner is not None:
+            for im, work_tid, _orig in eligible:
+                stats = runner(im, work_tid) or {}
+                self._cleanup_record(im, work_tid, stats, None)
+            self._finish_cleanup_action()
+            return
+
+        panel = getattr(self, "analysisPanel", None)
+        path = getattr(self, "fileName", None) or getattr(panel, "_path", None)
+        if panel is None or not path:
+            self._cleanup_running = False
+            self._cleanup_job = None
+            if bar is not None:
+                bar.setVisible(False)
+            self._sync_cleanup_actions()
+            return
+        jobs = []
+        for im, work_tid, orig in eligible:
+            try:
+                page_index = int(im.get("page") or 1) - 1
+            except (TypeError, ValueError):
+                page_index = 0
+            xref = int(im.get("xref"))
+            # keep of an already-1-bit image is encoded as jbig2/1bpp so Save
+            # can reuse the cleaned stream, without changing color/gray pages.
+            if orig == "keep" and work_tid != "keep":
+                try:
+                    panel._choose(xref, im.get("share_key") or "", work_tid,
+                                  source="cleanup", emit=False)
+                    log("CLEANUP", "using %s for keep page=%s xref=%s" % (
+                        work_tid, im.get("page"), xref))
+                except Exception:
+                    pass
+            self._cleanup_job["pending"].add(xref)
+            jobs.append({
+                "kind": "cleanup",
+                "path": path,
+                "xref": xref,
+                "target": work_tid,
+                "page": page_index,
+                "stored": int(im.get("bytes") or 0),
+                "filt": im.get("filter_name") or "",
+                "share": im.get("share_key") or "",
+            })
+        panel.queue_cleanup_jobs(jobs)
+
+    def _cleanup_record(self, im, work_tid, stats, error):
+        job = getattr(self, "_cleanup_job", None)
+        if job is None:
+            return
+        from krop.cleanup import log_cleanup
+        page = im.get("page") if isinstance(im, dict) else None
+        xref = im.get("xref") if isinstance(im, dict) else im
+        row = {
+            "page": page, "xref": xref, "target": work_tid,
+            "despeckled": 0, "filled": 0, "straightened": 0, "ms": 0,
+        }
+        if error is not None:
+            row["error"] = str(error)
+        if stats:
+            row["despeckled"] = int(stats.get("despeckled") or 0)
+            row["filled"] = int(stats.get("filled") or 0)
+            row["straightened"] = int(stats.get("straightened") or 0)
+            row["ms"] = float(stats.get("ms") or 0)
+            try:
+                log_cleanup(page, xref, stats)
+            except Exception:
+                pass
+        job["rows"].append(row)
+
+    def _on_cleanup_job_finished(self, payload, result, error):
+        job = getattr(self, "_cleanup_job", None)
+        if job is None or not getattr(self, "_cleanup_running", False):
+            return
+        payload = payload or {}
+        xref = payload.get("xref")
+        pending = job.get("pending") or set()
+        if xref in pending:
+            pending.discard(xref)
+        from krop.pdfimage import cached_encoded
+        stats = None
+        if error is None:
+            try:
+                encoded = cached_encoded(
+                    payload.get("path"), xref, payload.get("target"))
+                if encoded:
+                    stats = encoded.get("cleanup") or {}
+            except Exception:
+                stats = None
+            if not stats and isinstance(result, dict):
+                stats = result.get("cleanup") or {}
+        im = {"page": int(payload.get("page") or 0) + 1, "xref": xref}
+        panel = getattr(self, "analysisPanel", None)
+        if panel is not None and hasattr(panel, "_find_image"):
+            found = panel._find_image(xref)
+            if found:
+                im = found
+        self._cleanup_record(im, payload.get("target"), stats, error)
+        bar = getattr(self, "barCleanupProgress", None)
+        if bar is not None:
+            done = bar.maximum() - len(pending)
+            bar.setValue(max(0, done))
+        if not pending:
+            self._finish_cleanup_action()
+
+    def _finish_cleanup_action(self):
+        import time
+        from krop.cleanup import format_action_results
+        from krop.activitylog import log
+        job = getattr(self, "_cleanup_job", None) or {}
+        wall = (time.perf_counter() - float(job.get("t0") or time.perf_counter())) * 1000.0
+        text = format_action_results(
+            job.get("scope") or "page", job.get("rows") or [],
+            job.get("skipped") or [], wall)
+        results = getattr(self, "textCleanupResults", None)
+        if results is not None:
+            results.setPlainText(text)
+        try:
+            log("CLEANUP", "action scope=%s pages=%s cleaned=%s skipped=%s wall=%.0fms" % (
+                job.get("scope") or "page",
+                len(job.get("rows") or []) + len(job.get("skipped") or []),
+                len(job.get("rows") or []),
+                len(job.get("skipped") or []),
+                wall,
+            ))
+        except Exception:
+            pass
+        self._cleanup_running = False
+        self._cleanup_job = None
+        bar = getattr(self, "barCleanupProgress", None)
+        if bar is not None:
+            bar.setVisible(False)
+        self._sync_cleanup_actions()
         try:
             self._updatePreview()
         except Exception:
@@ -2099,6 +2455,7 @@ class MainWindow(QMainWindow):
     def _updatePreview(self, *_args):
         viewer = getattr(self, "viewer", None)
         panel = getattr(self, "analysisPanel", None)
+        self._sync_cleanup_actions()
         if viewer is None or panel is None:
             return
         page = int(getattr(viewer, "currentPageIndex", 0) or 0) + 1

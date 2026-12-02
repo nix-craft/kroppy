@@ -217,7 +217,7 @@ def _run_queued(payload):
     kind = payload.get("kind")
     if not payload.get("path"):
         return None
-    if kind == "measure":
+    if kind == "measure" or kind == "cleanup":
         from krop.imagetarget import encode_file_image
         return encode_file_image(
             payload["path"], payload["xref"], payload["target"],
@@ -409,6 +409,7 @@ class AnalysisPanel(QDockWidget):
     threshold_changed = pyqtSignal(float)
     highlight_requested = pyqtSignal(int)
     preview_changed = pyqtSignal()
+    cleanup_job_finished = pyqtSignal(object, object, object)
 
     def __init__(self, parent=None):
         QDockWidget.__init__(self, "Analysis", parent)
@@ -1365,6 +1366,12 @@ class AnalysisPanel(QDockWidget):
             return
         kind = payload.get("kind")
         if message.get("error") is not None:
+            if kind == "cleanup":
+                self.cleanup_job_finished.emit(
+                    payload, None, message.get("error"))
+                self._refresh_progress()
+                self._submit_available()
+                return
             if kind in ("measure", "preview"):
                 short = str(message.get("error")).strip().splitlines()[0]
                 self._mark_target_note(
@@ -1404,6 +1411,11 @@ class AnalysisPanel(QDockWidget):
             return
         if kind == "measure":
             self._apply_measure(payload, message.get("result"))
+            self._refresh_progress()
+            self._submit_available()
+        elif kind == "cleanup":
+            self.cleanup_job_finished.emit(
+                payload, message.get("result"), message.get("error"))
             self._refresh_progress()
             self._submit_available()
         elif kind == "preview":
@@ -2213,6 +2225,25 @@ class AnalysisPanel(QDockWidget):
         _log_job("queued", {"kind": "measure", "page": page_index,
                             "xref": im.get("xref"), "target": tid, "bulk": True})
         self._wake.set()
+
+    def queue_cleanup_jobs(self, jobs):
+        """Encode 1-bit images for a Cleanup action on the analysis workers."""
+        for payload in jobs or []:
+            if not payload or payload.get("xref") is None:
+                continue
+            payload = dict(payload)
+            payload["kind"] = "cleanup"
+            payload.setdefault("lane", "choice")
+            payload.setdefault("gen", self._ladder_gen)
+            if self._path and not payload.get("path"):
+                payload["path"] = self._path
+            key = ("cleanup", int(payload["xref"]), str(payload.get("target")))
+            self._scheduler.add(key, payload)
+            _log_job("queued", {"kind": "cleanup", "page": payload.get("page"),
+                                "xref": payload.get("xref"),
+                                "target": payload.get("target")})
+        if jobs:
+            self._wake.set()
 
     def _iter_images(self):
         seen = set()
