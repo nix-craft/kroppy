@@ -490,6 +490,7 @@ class AbstractViewerItem(QGraphicsItem):
         self._preview_wanted = set()
         self._preview_doc = None
         self._preview_choices = ()
+        self._preview_shown_logged = set()
         if self._images:
             self._images = [None for _ in self._images]
         self.clearBusy()
@@ -512,6 +513,32 @@ class AbstractViewerItem(QGraphicsItem):
                     continue
         return round(zoom, 2)
 
+
+    def _log_preview_already_shown(self, page, items):
+        """One info line per (page, xref, target); repeats only at verbose."""
+        try:
+            from krop.activitylog import log_preview, is_verbose
+        except Exception:
+            return
+        shown = getattr(self, "_preview_shown_logged", None)
+        if shown is None:
+            shown = set()
+            self._preview_shown_logged = shown
+        verbose = False
+        try:
+            verbose = bool(is_verbose())
+        except Exception:
+            pass
+        for item in items or []:
+            key = (int(page), int(item["xref"]), str(item["target"]))
+            if key in shown and not verbose:
+                continue
+            first = key not in shown
+            shown.add(key)
+            if first or verbose:
+                log_preview("already shown", page, item["xref"], item["target"], 0,
+                            None if not verbose or first else "still displayed")
+
     def setPreviewPlan(self, path, plan, rotation):
         """Remember which images should be drawn from the working copy.
 
@@ -532,11 +559,22 @@ class AbstractViewerItem(QGraphicsItem):
                 continue
             wanted.add((xref, target, rot))
             items.append({"xref": xref, "target": target})
+        page = int(getattr(self, "currentPageIndex", 0) or 0) + 1
+        cache = getattr(self, "_preview_cache", None) or {}
+        already = (
+            bool(items)
+            and path == getattr(self, "_preview_path", None)
+            and wanted == getattr(self, "_preview_wanted", None)
+            and getattr(self, "_preview_doc", None) is not None
+            and all(key in cache for key in wanted)
+        )
+        if already:
+            self._log_preview_already_shown(page, items)
+            return
         self._preview_path = path
         self._preview_plan = items
         self._preview_wanted = wanted
         t0 = time.perf_counter()
-        page = int(getattr(self, "currentPageIndex", 0) or 0) + 1
         self._hydrate_ready_streams(path, items)
         ready = getattr(self, "_ready_streams", {}) or {}
         applied = False
@@ -549,6 +587,10 @@ class AbstractViewerItem(QGraphicsItem):
             applied = True
             for xref, target, rot in wanted:
                 self._preview_cache[(xref, target, rot)] = True
+            shown = getattr(self, "_preview_shown_logged", None)
+            if shown:
+                for item in items:
+                    shown.discard((page, int(item["xref"]), str(item["target"])))
         ms = (time.perf_counter() - t0) * 1000.0
         try:
             from krop.activitylog import log_preview

@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Fix:** If the preview already on screen is the same page, image, and target, a crop tweak no longer reinstalls or repaints it, and the log gets one "already shown" line instead of a cache-hit line for every adjustment.
+
 - **Fix:** After a hard crop, Save crops cached 1-bit encodings in parallel on the analysis worker count, then installs them in page order. The log records "cropped-bitmap reuse phase" with the worker count and wall time. A 16-page save that used to spend about 8 seconds on this step, one page after another, should now finish it in about 2 seconds on 4 cores.
 
 - **Fix:** The analysis process pool now opens the PDF in each worker, and keeps it open, before the first page scan. Earlier warmup only imported the analyze module, so the first four quick scans still each took about 4 seconds to import PyMuPDF and PikePDF and open the file; later pages were about 0.5 seconds. The run log records the warmup time.

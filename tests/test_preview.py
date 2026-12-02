@@ -462,3 +462,48 @@ def test_install_preview_logs_skip_when_not_on_page(monkeypatch):
     text = "\n".join(lines)
     assert "PREVIEW skip page=3 xref=7 target=jbig2" in text
     assert "not-on-page" in text
+
+
+def test_identical_preview_is_not_reinstalled_or_repainted(monkeypatch):
+    """A trim that does not change the preview must not reinstall, repaint, or spam the log."""
+    from krop.vieweritem import ViewerItem
+    from krop import pdfimage
+
+    lines = []
+    monkeypatch.setattr("krop.activitylog.log", lambda kind, msg: lines.append("%s %s" % (kind, msg)))
+    monkeypatch.setattr(pdfimage, "cached_encoded", lambda *a, **k: {"data": b"jbig2"})
+    updates = []
+
+    class Fake(object):
+        setPreviewPlan = ViewerItem.setPreviewPlan
+        _hydrate_ready_streams = ViewerItem._hydrate_ready_streams
+        _log_preview_already_shown = ViewerItem._log_preview_already_shown
+        currentPageIndex = 0
+        _ready_streams = {}
+        _preview_cache = {}
+        _images = [object()]
+        _preview_doc = None
+        _preview_choices = ()
+        _preview_path = None
+        _preview_plan = None
+        _preview_wanted = None
+
+        def _apply_ready_streams(self):
+            self._preview_doc = object()
+            return True
+
+        def update(self):
+            updates.append(1)
+
+    v = Fake()
+    plan = [{"xref": 20, "target": "jbig2"}]
+    v.setPreviewPlan("/tmp/x.pdf", plan, 0)
+    assert len(updates) == 1
+    assert sum(1 for x in lines if "PREVIEW install page=1 xref=20 target=jbig2" in x) == 1
+    v.setPreviewPlan("/tmp/x.pdf", plan, 0)
+    v.setPreviewPlan("/tmp/x.pdf", plan, 0)
+    v.setPreviewPlan("/tmp/x.pdf", plan, 0)
+    assert len(updates) == 1
+    assert sum(1 for x in lines if "PREVIEW install" in x) == 1
+    assert sum(1 for x in lines if "PREVIEW already shown page=1 xref=20 target=jbig2" in x) == 1
+    assert sum(1 for x in lines if "cache hit" in x) == 1
