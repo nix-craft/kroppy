@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Cleanup settings persist, change the encode cache key, and live on the Advanced tab."""
+"""Cleanup settings persist, stay off the encode cache key, and live on the Advanced tab."""
 from krop.cleanup import CleanupSettings, load_settings, save_settings, set_active, current_cleanup_key
 
 
@@ -27,18 +27,20 @@ def test_settings_roundtrip_through_qsettings(qapp):
     assert got.edge_passes == 3
 
 
-def test_cache_misses_when_cleanup_settings_change():
-    from krop.pdfimage import remember, cached_encoded, _CACHE
+def test_plain_encode_cache_ignores_cleanup_settings():
+    """A 1-bit encode is reused when cleanup settings change; cleanup is not in the key."""
+    from krop.pdfimage import remember, cached_encoded, _CACHE, clear_applied_cleanup
     _CACHE.clear()
+    clear_applied_cleanup()
     a = CleanupSettings(fill=True, edges=False, despeckle=False, max_hole=16)
     b = CleanupSettings(fill=True, edges=False, despeckle=False, max_hole=32)
     set_active(a)
     remember("/tmp/cleanup-cache.pdf", 9, "jbig2",
-             {"data": b"aaa", "cleanup_key": a.key(), "plane": None},
+             {"data": b"aaa", "plane": None},
              {"id": "jbig2"})
     assert cached_encoded("/tmp/cleanup-cache.pdf", 9, "jbig2")["data"] == b"aaa"
     set_active(b)
-    assert cached_encoded("/tmp/cleanup-cache.pdf", 9, "jbig2") is None
+    assert cached_encoded("/tmp/cleanup-cache.pdf", 9, "jbig2")["data"] == b"aaa"
     set_active(a)
     assert cached_encoded("/tmp/cleanup-cache.pdf", 9, "jbig2")["data"] == b"aaa"
 

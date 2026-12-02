@@ -661,6 +661,11 @@ class MainWindow(QMainWindow):
                             "Please check the file and its permissions."))
             self.setWindowFilePath(fileName if self.fileName else '')
             try:
+                from krop.pdfimage import clear_applied_cleanup
+                clear_applied_cleanup()
+            except Exception:
+                pass
+            try:
                 from krop.textgroups import text_on_file_changed, sync_text_actions
                 text_on_file_changed(self)
                 sync_text_actions(self)
@@ -976,15 +981,19 @@ class MainWindow(QMainWindow):
 
         opts = load_settings()
         only_1bit = self.tr(
-            "This applies only to 1-bit pages (JBIG2 or CCITT), after the hard crop.")
+            "This applies only to 1-bit pages (JBIG2 or CCITT), and only when you "
+            "press Clean up this page or Clean up all pages.")
         group = QGroupBox(self.tr("Cleanup"), self.ui.tabAdvanced)
         group.setObjectName("groupCleanup")
         group.setToolTip(self.tr(
-            "Clean 1-bit pages after the hard crop: remove stray specks, "
-            "fill tiny white holes inside black areas, and straighten jagged edges. "
-            "Color and gray pages are left alone. "
-            "Sizes are in pixels at 600 dpi and are scaled to each image. "
-            "The fill and edge steps match the pdf-fill-solid command."))
+            "Clean 1-bit pages: remove stray specks, fill tiny white holes inside "
+            "black areas, and straighten jagged edges. Color and gray pages are "
+            "left alone. Cleanup runs only when you press Clean up this page or "
+            "Clean up all pages — changing a 1-bit target does not run it. "
+            "The cleaned preview is kept, and Save writes it. Changing that "
+            "image's target drops the cleaned result. Sizes are in pixels at "
+            "600 dpi and are scaled to each image. The fill and edge steps "
+            "match the pdf-fill-solid command."))
         form = QFormLayout(group)
         try:
             grow = QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
@@ -1132,13 +1141,16 @@ class MainWindow(QMainWindow):
             "Run the checked cleanup steps on this page's 1-bit images "
             "(JBIG2 or CCITT) now, in order: despeckle, fill solid holes, "
             "then straighten edges. The cleaned preview is drawn on the page "
-            "and kept so Save can reuse it. Pages that are not 1-bit are skipped.")
+            "and kept so Save can reuse it. Changing a target only converts "
+            "the image; it does not run cleanup. Pages that are not 1-bit "
+            "are skipped. Changing this image's target later drops the cleaned result.")
         all_tip = self.tr(
             "Run the checked cleanup steps on every 1-bit image in the document "
             "(JBIG2 or CCITT) now, in order: despeckle, fill solid holes, "
             "then straighten edges. The cleaned preview is drawn on the page "
-            "you are viewing and kept so Save can reuse it. Images that are "
-            "not 1-bit are skipped.")
+            "you are viewing and kept so Save can reuse it. Changing a target "
+            "only converts the image; it does not run cleanup. Images that are "
+            "not 1-bit are skipped. Changing an image's target later drops its cleaned result.")
         self.btnCleanupPage = QPushButton(self.tr("Clean up this page"), group)
         self.btnCleanupPage.setObjectName("cleanupThisPage")
         self.btnCleanupPage.setToolTip(this_tip)
@@ -1211,6 +1223,8 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "analysisPanel", None)
         if panel is not None and hasattr(panel, "cleanup_job_finished"):
             panel.cleanup_job_finished.connect(self._on_cleanup_job_finished)
+        if panel is not None and hasattr(panel, "cleanup_invalidated"):
+            panel.cleanup_invalidated.connect(self._on_cleanup_invalidated)
         self._sync_cleanup_actions()
 
         self._cleanup_widgets = {
@@ -1278,7 +1292,8 @@ class MainWindow(QMainWindow):
             save_settings(self._cleanup_settings_from_ui())
         except Exception:
             return
-        self._invalidate_cleanup_previews()
+        # Settings are used the next time a Clean up button is pressed.
+        # They do not re-encode or re-run cleanup on their own.
 
     def _invalidate_cleanup_previews(self):
         """Drop on-screen previews so a settings change is encoded and drawn again."""
@@ -1470,6 +1485,7 @@ class MainWindow(QMainWindow):
                 "stored": int(im.get("bytes") or 0),
                 "filt": im.get("filter_name") or "",
                 "share": im.get("share_key") or "",
+                "opts": opts,
             })
         panel.queue_cleanup_jobs(jobs)
 
@@ -1560,6 +1576,31 @@ class MainWindow(QMainWindow):
         if bar is not None:
             bar.setVisible(False)
         self._sync_cleanup_actions()
+        try:
+            self._updatePreview()
+        except Exception:
+            pass
+
+    def _on_cleanup_invalidated(self, info):
+        """A cleaned result was dropped because the image's target changed."""
+        info = info or {}
+        page = info.get("page")
+        xref = info.get("xref")
+        new_target = info.get("new_target") or "another target"
+        line = "Cleanup result for page %s xref %s was cleared because the target changed to %s." % (
+            page if page is not None else "?", xref if xref is not None else "?", new_target)
+        results = getattr(self, "textCleanupResults", None)
+        if results is not None:
+            results.appendPlainText(line)
+        hint = getattr(self, "labelCleanupHint", None)
+        if hint is not None:
+            hint.setText(line)
+            hint.setVisible(True)
+        try:
+            from krop.activitylog import log
+            log("CLEANUP", "invalidated page=%s xref=%s target=%s" % (page, xref, new_target))
+        except Exception:
+            pass
         try:
             self._updatePreview()
         except Exception:

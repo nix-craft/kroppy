@@ -217,7 +217,13 @@ def _run_queued(payload):
     kind = payload.get("kind")
     if not payload.get("path"):
         return None
-    if kind == "measure" or kind == "cleanup":
+    if kind == "cleanup":
+        from krop.imagetarget import cleanup_file_image
+        return cleanup_file_image(
+            payload["path"], payload["xref"], payload["target"],
+            payload.get("stored") or 0, payload.get("filt") or "",
+            payload.get("opts"), dpi=payload.get("dpi") or 600)
+    if kind == "measure":
         from krop.imagetarget import encode_file_image
         return encode_file_image(
             payload["path"], payload["xref"], payload["target"],
@@ -410,6 +416,7 @@ class AnalysisPanel(QDockWidget):
     highlight_requested = pyqtSignal(int)
     preview_changed = pyqtSignal()
     cleanup_job_finished = pyqtSignal(object, object, object)
+    cleanup_invalidated = pyqtSignal(object)
 
     def __init__(self, parent=None):
         QDockWidget.__init__(self, "Analysis", parent)
@@ -2360,6 +2367,21 @@ class AnalysisPanel(QDockWidget):
             try:
                 self._manual_xrefs.add(int(xref))
             except (TypeError, ValueError):
+                pass
+        if source in ("user", "document") and xref is not None and getattr(self, "_path", None):
+            try:
+                from krop.pdfimage import drop_applied_cleanup, get_applied_cleanup
+                rec = get_applied_cleanup(self._path, xref)
+                if rec and str(rec.get("target") or "") != str(target_id):
+                    drop_applied_cleanup(self._path, xref)
+                    im = self._find_image(xref) or {}
+                    self.cleanup_invalidated.emit({
+                        "xref": int(xref),
+                        "page": im.get("page"),
+                        "old_target": rec.get("target"),
+                        "new_target": str(target_id),
+                    })
+            except Exception:
                 pass
         key = share or str(xref)
         token = self._tokens.get(key, 0) + 1

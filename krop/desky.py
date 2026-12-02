@@ -682,14 +682,17 @@ def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, ma
     raw_ink = np.asarray(ink, dtype=bool)
     cleanup_stats = None
     cleanup_key = "off"
-    try:
-        from krop.cleanup import apply_cleanup, load_settings
-        opts = cleanup if cleanup is not None else load_settings()
-        cleanup_key = opts.key() if opts is not None else "off"
-        if opts is not None and opts.enabled():
-            ink, cleanup_stats = apply_cleanup(ink, opts, dpi=dpi or 600)
-    except Exception:
-        cleanup_stats = None
+    # Cleanup is applied only by the Clean up this page / all pages buttons,
+    # never automatically during encode. The optional cleanup= argument is
+    # for those buttons (and tests) to request it explicitly.
+    if cleanup is not None:
+        try:
+            from krop.cleanup import apply_cleanup
+            if cleanup.enabled():
+                ink, cleanup_stats = apply_cleanup(ink, cleanup, dpi=dpi or 600)
+                cleanup_key = cleanup.key()
+        except Exception:
+            cleanup_stats = None
     bw = Image.fromarray(((~ink) * 255).astype(np.uint8)).convert("1")
     height, width = g.shape
     white = np.array(bw.convert("L"), dtype=np.uint8)

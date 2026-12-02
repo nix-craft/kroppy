@@ -947,12 +947,7 @@ def encode_file_image(path, xref, target_id, stored_bytes, filt):
     target_id = str(target_id)
     if target_id == "keep":
         return _entry("keep", 0, 0, 0, False, stored, filt or "keep", stored)
-    try:
-        from krop.cleanup import current_cleanup_key
-        _ck = current_cleanup_key()
-    except Exception:
-        _ck = "off"
-    key = (os.path.abspath(path), int(xref), target_id, _ck)
+    key = (os.path.abspath(path), int(xref), target_id)
     while True:
         lock = _encode_lock()
         with lock:
@@ -1022,13 +1017,56 @@ def _encode_timed(path, xref, target_id, stored, filt):
     if src and src.get("sha"):
         encoded["source_sha"] = src["sha"]
     remember(os.path.abspath(path), int(xref), target_id, encoded, entry, stages_take())
-    if encoded and encoded.get("cleanup"):
-        try:
-            from krop.cleanup import log_cleanup
-            log_cleanup("?", xref, encoded.get("cleanup"))
-        except Exception:
-            pass
     return entry
+
+
+def cleanup_file_image(path, xref, target_id, stored_bytes, filt, opts, dpi=600):
+    """Run Cleanup on a 1-bit encoding of this image, as a separate applied state.
+
+    The plain 1-bit encode cache is left unchanged (so setting a 1-bit target
+    stays fast). The cleaned stream is kept by set_applied_cleanup and is what
+    the preview and Save use until the target changes. Never writes the source.
+    """
+    import os
+    import numpy as np
+    from krop.cleanup import apply_cleanup
+    from krop.desky import encode_bilevel_plane
+    from krop.pdfimage import cached_encoded, set_applied_cleanup
+
+    target_id = str(target_id)
+    entry = encode_file_image(path, xref, target_id, stored_bytes, filt)
+    encoded = cached_encoded(path, xref, target_id, applied=False)
+    if not encoded:
+        return {"cleanup": None, "entry": entry, "error": "no encoding"}
+    plane = encoded.get("plane_raw")
+    if plane is None:
+        from krop.pdfimage import _compact_plane
+        _compact_plane(encoded)
+        plane = encoded.get("plane_raw") or encoded.get("plane")
+    if plane is None:
+        return {"cleanup": None, "entry": entry, "error": "no plane"}
+    ink = np.asarray(plane, dtype=np.uint8) <= 127
+    ink, stats = apply_cleanup(ink, opts, dpi=dpi or 600)
+    white = np.ascontiguousarray((~ink).astype(np.uint8) * 255)
+    out = encode_bilevel_plane(
+        white, prefer_jbig2=(target_id == "jbig2"), thresh=encoded.get("thresh"))
+    if out is None:
+        return {"cleanup": stats, "entry": entry, "error": "encode failed"}
+    out["plane_raw"] = np.ascontiguousarray(plane)
+    out["cleanup"] = stats
+    if opts is not None:
+        out["cleanup_key"] = opts.key()
+        out["cleanup_opts"] = opts
+    out["source_path"] = os.path.abspath(path)
+    out["source_xref"] = int(xref)
+    if encoded.get("source_sha"):
+        out["source_sha"] = encoded.get("source_sha")
+    set_applied_cleanup(path, xref, {
+        "target": target_id, "encoded": out, "entry": entry,
+        "stats": stats, "opts": opts,
+        "key": out.get("cleanup_key") or "off",
+    })
+    return {"cleanup": stats, "encoded": out, "entry": entry}
 
 
 _PIXELS = {}

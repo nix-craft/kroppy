@@ -11,6 +11,7 @@ same calls exist on the 1.23 series; 1.24 is the floor exercised with the
 viewer on Ubuntu 22.04's pip-installed PyMuPDF.
 """
 import os
+import threading
 import zlib
 
 MIN_PYMUPDF = (1, 24)
@@ -67,42 +68,119 @@ def _compact_plane(encoded):
         pass
 
 
-def _cleanup_key(explicit=None):
-    if explicit is not None:
-        return str(explicit)
-    try:
-        from krop.cleanup import current_cleanup_key
-        return current_cleanup_key()
-    except Exception:
-        return "off"
+def _cache_key(path, xref, target):
+    """Plain encode cache. Cleanup settings are not part of the key.
 
-
-def _cache_key(path, xref, target, cleanup_key=None):
-    return (os.path.abspath(path), int(xref), str(target), _cleanup_key(cleanup_key))
+    Cleanup is stored separately per image by the Clean up buttons
+    (see get_applied_cleanup) and does not change a 1-bit encode already cached.
+    """
+    return (os.path.abspath(path), int(xref), str(target))
 
 
 def remember(path, xref, target, encoded, entry, stages=None):
     stored = dict(encoded)
     _compact_plane(stored)
     stored.pop("recon", None)
-    _CACHE[_cache_key(path, xref, target, (encoded or {}).get("cleanup_key"))] = {
+    _CACHE[_cache_key(path, xref, target)] = {
         "encoded": stored, "entry": entry, "stages": list(stages or []),
     }
 
 
-def cached_entry(path, xref, target):
-    item = _CACHE.get(_cache_key(path, xref, target))
+def _plain_cached(path, xref, target):
+    return _CACHE.get(_cache_key(path, xref, target))
+
+
+def cached_entry(path, xref, target, applied=True):
+    if applied:
+        rec = get_applied_cleanup(path, xref)
+        if rec and _applied_fits(rec, target):
+            return rec.get("entry") or cached_entry(path, xref, target, applied=False)
+    item = _plain_cached(path, xref, target)
     return None if item is None else item.get("entry")
 
 
-def cached_encoded(path, xref, target):
-    item = _CACHE.get(_cache_key(path, xref, target))
+def cached_encoded(path, xref, target, applied=True):
+    if applied:
+        rec = get_applied_cleanup(path, xref)
+        if rec and _applied_fits(rec, target):
+            return rec.get("encoded")
+    item = _plain_cached(path, xref, target)
     return None if item is None else item.get("encoded")
 
 
 def cached_stages(path, xref, target):
-    item = _CACHE.get(_cache_key(path, xref, target))
+    item = _plain_cached(path, xref, target)
     return [] if item is None else list(item.get("stages") or [])
+
+
+# Cleanup applied by the Clean up this page / all pages buttons, keyed by
+# (source path, xref). Independent of the plain 1-bit encode cache.
+_APPLIED = {}
+_APPLIED_LOCK = threading.Lock()
+_BILEVEL_TARGETS = ("jbig2", "1bpp")
+
+
+def _applied_key(path, xref):
+    return (os.path.abspath(path or ""), int(xref))
+
+
+def _applied_fits(rec, target):
+    if not rec:
+        return False
+    target = str(target or "")
+    applied = str(rec.get("target") or "")
+    if target == applied:
+        return True
+    # A 1-bit encoding can be used for the other 1-bit target, and for
+    # keep when the image was already 1-bit and then cleaned.
+    if target in _BILEVEL_TARGETS and applied in _BILEVEL_TARGETS:
+        return True
+    if target == "keep" and applied in _BILEVEL_TARGETS:
+        return True
+    return False
+
+
+def get_applied_cleanup(path, xref):
+    if path is None or xref is None:
+        return None
+    try:
+        key = _applied_key(path, xref)
+    except (TypeError, ValueError):
+        return None
+    with _APPLIED_LOCK:
+        rec = _APPLIED.get(key)
+        return None if rec is None else dict(rec)
+
+
+def set_applied_cleanup(path, xref, record):
+    if path is None or xref is None or not record:
+        return
+    key = _applied_key(path, xref)
+    with _APPLIED_LOCK:
+        _APPLIED[key] = dict(record)
+
+
+def drop_applied_cleanup(path, xref):
+    """Remove a cleaned result for this image. Returns the dropped record, or None."""
+    if path is None or xref is None:
+        return None
+    try:
+        key = _applied_key(path, xref)
+    except (TypeError, ValueError):
+        return None
+    with _APPLIED_LOCK:
+        return _APPLIED.pop(key, None)
+
+
+def clear_applied_cleanup(path=None):
+    """Drop every cleaned result, or only those for one source file."""
+    with _APPLIED_LOCK:
+        if path is None:
+            _APPLIED.clear()
+            return
+        prefix = os.path.abspath(path)
+        for key in [k for k in _APPLIED if k[0] == prefix]:
+            _APPLIED.pop(key, None)
 
 
 _SAVE = {}
@@ -293,17 +371,21 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
             skipped += 1
             continue
         if target == "keep":
-            log("SAVE", "skip %s target=keep %s" % (prefix, before))
-            skipped += 1
-            continue
-        try:
-            from krop.cleanup import load_settings, log_cleanup
-            _opts = load_settings()
-            if _opts is not None and _opts.enabled() and str(target) not in ("jbig2", "1bpp"):
-                log_cleanup(img.get("page"), img.get("xref"), None,
-                            skipped="target=%s not 1-bit" % target)
-        except Exception:
-            pass
+            applied = None
+            try:
+                src_path = (item or {}).get("path")
+                src_xref = (item or {}).get("xref")
+                applied = get_applied_cleanup(src_path, src_xref)
+            except Exception:
+                applied = None
+            if not applied:
+                log("SAVE", "skip %s target=keep %s" % (prefix, before))
+                skipped += 1
+                continue
+            # Keep a cleaned 1-bit image: write the cleaned stream (or crop
+            # and re-apply the same cleanup) instead of leaving it unchanged.
+            target = str(applied.get("target") or "jbig2")
+            log("SAVE", "keep with cleanup %s using target=%s" % (prefix, target))
         # Reuse the stream already encoded for the preview when the image bytes
         # in the output are the same as the source (the crop did not change it).
         cached = None
@@ -507,7 +589,9 @@ def crop_cached_encoding(cached, rect, target):
         L, T, R, B = [int(v) for v in rect]
     except (TypeError, ValueError):
         return None
-    # Prefer the uncleaned plane so cleanup runs after the hard crop.
+    # Prefer the uncleaned plane so cleanup, if the user already ran it,
+    # can be applied after the hard crop rather than cropped from a cleaned
+    # full-page plane (edges at the crop box would be wrong).
     src = cached.get("plane_raw")
     if src is None:
         src = plane
@@ -521,25 +605,29 @@ def crop_cached_encoding(cached, rect, target):
     cleanup_stats = None
     try:
         if tid in ("jbig2", "1bpp") or kind == "bilevel":
-            try:
-                from krop.cleanup import apply_cleanup, load_settings
-                opts = load_settings()
-                if opts is not None and opts.enabled():
+            opts = cached.get("cleanup_opts")
+            if opts is None:
+                try:
+                    rec = get_applied_cleanup(cached.get("source_path"), cached.get("source_xref"))
+                    if rec:
+                        opts = rec.get("opts")
+                except Exception:
+                    opts = None
+            if opts is not None and getattr(opts, "enabled", lambda: False)():
+                try:
+                    from krop.cleanup import apply_cleanup
                     ink = np.asarray(cropped, dtype=np.uint8) <= 127
                     ink, cleanup_stats = apply_cleanup(ink, opts, dpi=600)
                     cropped = np.ascontiguousarray((~ink).astype(np.uint8) * 255)
-            except Exception:
-                cleanup_stats = None
+                except Exception:
+                    cleanup_stats = None
             out = encode_bilevel_plane(
                 cropped, prefer_jbig2=(tid == "jbig2"), thresh=cached.get("thresh"))
             if out is not None:
                 out["cleanup"] = cleanup_stats
-                if cleanup_stats is not None:
-                    try:
-                        from krop.cleanup import current_cleanup_key
-                        out["cleanup_key"] = current_cleanup_key()
-                    except Exception:
-                        pass
+                if cleanup_stats is not None and opts is not None:
+                    out["cleanup_key"] = opts.key()
+                    out["cleanup_opts"] = opts
         elif tid in ("gray-2", "gray-4", "gray-8") or kind == "gray":
             bits = int(cached.get("plane_bits") or (tid.split("-")[1] if tid.startswith("gray-") else 8))
             bpc = 8 if bits >= 8 else bits
