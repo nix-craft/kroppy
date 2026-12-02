@@ -153,3 +153,26 @@ def test_page_size_status_columns_fit_their_text(window, qapp):
     tree.header().resizeSection(0, 4)
     qapp.processEvents()
     assert tree.columnWidth(0) >= need(0, "120", tree.indentation())
+
+
+def test_needed_width_covers_column_minimums(window, qapp):
+    """needed_width is the column floors plus tree and dock chrome, not a fixed pixel size."""
+    panel = window.analysisPanel
+    panel.stop_workers(2000)
+    # Do not show the main window here. A dock event during show previously
+    # raised in a PyQt slot and aborted the process.
+    panel.begin(120)
+    page = _color_page()
+    page["image_bytes"] = 1942800
+    page["image_est"] = 22000
+    page["savings_pct"] = 98.9
+    panel.add_page(page)
+    panel._scheduler.mark_scanned(0, "full")
+    panel._refresh_page_status()
+    qapp.processEvents()
+    floors = panel._content_minimums()
+    need = panel.needed_width()
+    assert need >= sum(floors.values())
+    assert panel._tree_and_dock_chrome() >= 0
+    for col, floor in floors.items():
+        assert panel.tree.columnWidth(col) >= floor, col

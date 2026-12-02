@@ -711,12 +711,138 @@ class AnalysisPanel(QDockWidget):
     def _content_minimums(self):
         return dict((col, self._content_min_width(col)) for col in range(self.tree.columnCount()))
 
+    def needed_width(self):
+        """Dock width that shows every column at its content minimum, with tree and dock chrome."""
+        floors = self._content_minimums()
+        return int(sum(floors.values()) + self._tree_and_dock_chrome())
+
+    def _style_metric(self, widget, names):
+        style = widget.style()
+        for name in names:
+            metric = getattr(QStyle, name, None)
+            if metric is None:
+                pixel = getattr(QStyle, "PixelMetric", None)
+                metric = getattr(pixel, name, None) if pixel is not None else None
+            if metric is None:
+                continue
+            try:
+                value = int(style.pixelMetric(metric, None, widget) or 0)
+            except Exception:
+                continue
+            if value:
+                return value
+        return 0
+
+    def _vertical_scroll_width(self, tree, needed):
+        bar = tree.verticalScrollBar()
+        width = 0
+        if bar is not None:
+            width = int(bar.sizeHint().width() or 0)
+        if not width:
+            from krop.wrapctrl import _scrollbar_extent
+            width = _scrollbar_extent(tree)
+        if needed:
+            return max(0, width)
+        return 0
+
+    def _tree_needs_vscroll(self):
+        tree = self.tree
+        bar = tree.verticalScrollBar()
+        if bar is not None:
+            try:
+                if bar.isVisible() and bar.maximum() > 0:
+                    return True
+            except Exception:
+                pass
+        vp = tree.viewport()
+        if vp is None or vp.height() <= 0:
+            return False
+        height = 0
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
+            rect = tree.visualItemRect(item)
+            if rect.isValid() and rect.height() > 0:
+                height += rect.height()
+                continue
+            hint = tree.sizeHintForRow(i)
+            if hint <= 0:
+                hint = item.sizeHint(0).height() if item is not None else 0
+            if hint <= 0:
+                hint = tree.fontMetrics().height()
+            height += hint
+        return height > vp.height()
+
+    def _tree_and_dock_chrome(self):
+        """Pixels around the column text: tree frame, a vertical scrollbar if needed, and dock margins."""
+        tree = self.tree
+        vp = tree.viewport()
+        need_bar = self._tree_needs_vscroll()
+        if vp is not None and tree.width() > 0 and vp.width() > 0:
+            tree_chrome = tree.width() - vp.width()
+            if need_bar:
+                bar = tree.verticalScrollBar()
+                shown = False
+                if bar is not None:
+                    try:
+                        shown = bar.isVisible() and bar.width() > 0
+                    except Exception:
+                        shown = False
+                if not shown:
+                    tree_chrome += self._vertical_scroll_width(tree, True)
+        else:
+            tree_chrome = 2 * self._style_metric(tree, ("PM_DefaultFrameWidth",))
+            tree_chrome += self._vertical_scroll_width(tree, need_bar)
+        if self.width() > 0 and tree.width() > 0:
+            dock_chrome = self.width() - tree.width()
+        else:
+            dock_chrome = 0
+            body = self.widget()
+            if body is not None:
+                layout = body.layout()
+                if layout is not None:
+                    margins = layout.contentsMargins()
+                    dock_chrome += margins.left() + margins.right()
+            dock_chrome += 2 * self._style_metric(self, ("PM_DockWidgetFrameWidth", "PM_DefaultFrameWidth"))
+        return max(0, int(tree_chrome)) + max(0, int(dock_chrome))
+
+    def _widen_dock_to_columns(self):
+        """Queue a dock resize. Never change dock size from inside a QDockWidget event."""
+        if getattr(self, "_widen_queued", False) or getattr(self, "_widening_dock", False):
+            return
+        if not self.isVisible():
+            return
+        self._widen_queued = True
+        QTimer.singleShot(0, self._apply_dock_width)
+
+    def _apply_dock_width(self):
+        self._widen_queued = False
+        try:
+            if getattr(self, "_widening_dock", False) or not self.isVisible():
+                return
+            need = self.needed_width()
+            if self.width() >= need:
+                return
+            self._widening_dock = True
+            try:
+                fn = getattr(self.parent(), "widen_analysis_dock", None)
+                if callable(fn):
+                    fn(need)
+            finally:
+                self._widening_dock = False
+            if getattr(self, "_fitting_columns", False):
+                return
+            vp = self.tree.viewport()
+            self._fit_columns_to_viewport(vp.width() if vp is not None else self.tree.width())
+        except Exception:
+            # A slot exception is fatal in PyQt and aborts the process.
+            return
+
     def _fit_content_columns(self):
-        """Grow every column to at least the width of its longest text; a narrow panel scrolls sideways instead of clipping."""
+        """Grow every column to at least the width of its longest text, and widen the dock to match."""
         tree = getattr(self, "tree", None)
         if tree is None or tree.columnCount() <= STATUS_COL:
             return
-        if getattr(self, "_fitting_columns", False):
+        if getattr(self, "_fitting_columns", False) or getattr(self, "_widening_dock", False):
             return
         self._fitting_columns = True
         try:
@@ -727,18 +853,24 @@ class AnalysisPanel(QDockWidget):
             self._fitting_columns = False
         viewport = tree.viewport()
         self._fit_columns_to_viewport(viewport.width() if viewport is not None else tree.width())
+        self._widen_dock_to_columns()
 
     def _on_section_resized(self, col, _old, new):
-        if getattr(self, "_fitting_columns", False) or not 0 <= col < self.tree.columnCount():
+        try:
+            if getattr(self, "_fitting_columns", False) or getattr(self, "_widening_dock", False):
+                return
+            if not 0 <= col < self.tree.columnCount():
+                return
+            if new < self._content_min_width(col):
+                self._fit_content_columns()
+                if self.tree.columnWidth(col) < self._content_min_width(col):
+                    self._fitting_columns = True
+                    try:
+                        self.tree.setColumnWidth(col, self._content_min_width(col))
+                    finally:
+                        self._fitting_columns = False
+        except Exception:
             return
-        if new < self._content_min_width(col):
-            self._fit_content_columns()
-            if self.tree.columnWidth(col) < self._content_min_width(col):
-                self._fitting_columns = True
-                try:
-                    self.tree.setColumnWidth(col, self._content_min_width(col))
-                finally:
-                    self._fitting_columns = False
 
     def _fit_columns_to_viewport(self, view_w):
         """Keep page columns inside the panel so a child row is not beside a scrollbar.

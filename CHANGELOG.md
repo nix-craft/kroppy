@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** The Analysis dock widens itself so every table column fits at its derived minimum width, without a sideways scroll. The extra width is taken from the page view or, if needed, by growing the window, and is clamped to the available screen.
+
 - **Fix:** A failed preview no longer leaves its page on the hourglass or keeps the final summary and blocker list stale. After every measurement and every failure, a fully scanned image gets its intended (smallest safe) target applied, the failed target stops reserving a worker, and the scheduler carries on with the other pages.
 
 - **Feature:** The Analysis status line lists every page a worker is busy with, taken from the jobs actually running, for example "measuring p7, p8, p9 · first pass p10".

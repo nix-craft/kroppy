@@ -736,6 +736,31 @@ def left_panel_layout_report(window):
             "tab_index": int(tab.currentIndex()),
             "tab_name": tab.tabText(tab.currentIndex()) if tab.count() else "",
         },
+        "analysis_panel": _analysis_panel_layout(window),
         "controls": controls,
         "overlaps": all_overlaps,
+    }
+
+
+def _analysis_panel_layout(window):
+    """Needed versus actual width of the Analysis dock, and whether it still scrolls sideways."""
+    panel = getattr(window, "analysisPanel", None)
+    if panel is None:
+        return None
+    needed = 0
+    try:
+        needed = int(panel.needed_width())
+    except Exception:
+        needed = 0
+    scrolling = False
+    try:
+        bar = panel.tree.horizontalScrollBar()
+        scrolling = bool(bar is not None and bar.isVisible() and bar.maximum() > 0)
+    except Exception:
+        scrolling = False
+    return {
+        "needed": needed,
+        "actual": int(panel.width() or 0),
+        "visible": bool(panel.isVisible()),
+        "horizontal_scroll": scrolling,
     }

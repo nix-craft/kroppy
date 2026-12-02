@@ -1752,6 +1752,89 @@ class MainWindow(QMainWindow):
             self.viewer.clearPreviews()
         else:
             self._updatePreview()
+            self.analysisPanel._widen_dock_to_columns()
+
+    def widen_analysis_dock(self, needed):
+        """Grow the Analysis dock to needed width, taking from the view or the window.
+
+        The window is never moved or sized past the available screen. The left
+        settings panel keeps its derived width, and the page view keeps its
+        minimum size hint.
+        """
+        dock = getattr(self, "analysisPanel", None)
+        if dock is None or not dock.isVisible() or not self.isVisible():
+            return
+        if getattr(self, "_widening_analysis", False):
+            return
+        needed = int(needed or 0)
+        current = int(dock.width() or 0)
+        if current >= needed:
+            return
+        self._widening_analysis = True
+        try:
+            self._widen_analysis_dock_body(dock, needed, current)
+        except Exception:
+            return
+        finally:
+            self._widening_analysis = False
+
+    def _widen_analysis_dock_body(self, dock, needed, current):
+        delta = needed - current
+        from krop.wrapctrl import (
+            available_screen_geometry, fit_window_to_screen, preferred_left_panel_width,
+        )
+        splitter = getattr(self.ui, "splitter", None)
+        left_floor = 0
+        tab = getattr(self.ui, "tabWidget", None)
+        if tab is not None:
+            left_floor = int(preferred_left_panel_width(tab) or 0)
+        view_floor = 0
+        viewer = getattr(self, "viewer", None)
+        if viewer is not None:
+            view_floor = max(int(viewer.minimumSizeHint().width() or 0),
+                             int(viewer.minimumWidth() or 0))
+        handle = 0
+        if splitter is not None:
+            try:
+                handle = int(splitter.handleWidth() or 0) * max(0, splitter.count() - 1)
+            except Exception:
+                handle = 0
+        central = self.centralWidget()
+        central_min = left_floor + view_floor + handle
+        if central is not None:
+            central_min = max(central_min,
+                              int(central.minimumSizeHint().width() or 0),
+                              int(central.minimumWidth() or 0))
+        can_take = 0
+        if central is not None:
+            can_take = max(0, int(central.width() or 0) - central_min)
+        take = min(delta, can_take)
+        grow = delta - take
+        avail = available_screen_geometry(self)
+        if grow > 0 and avail is not None and avail.isValid():
+            frame = self.frameGeometry()
+            geo = self.geometry()
+            frame_extra = max(0, int(frame.width()) - int(self.width()))
+            max_client = max(0, int(avail.width()) - frame_extra)
+            grow = min(grow, max(0, max_client - int(self.width())))
+            if grow > 0:
+                new_w = int(self.width()) + grow
+                dx = int(geo.x()) - int(frame.x())
+                frame_w = new_w + frame_extra
+                x = int(geo.x())
+                if int(frame.x()) + frame_w > avail.x() + avail.width():
+                    x = avail.x() + avail.width() - frame_w + dx
+                if x - dx < avail.x():
+                    x = avail.x() + dx
+                self.setGeometry(x, int(geo.y()), new_w, int(self.height()))
+                fit_window_to_screen(self)
+        target = min(needed, int(dock.width() or 0) + take + grow)
+        if target > int(dock.width() or 0):
+            try:
+                orientation = Qt.Orientation.Horizontal
+            except AttributeError:
+                orientation = Qt.Horizontal
+            self.resizeDocks([dock], [int(target)], orientation)
 
     def _refocusAnalysis(self, page):
         job = self._analysis_job
