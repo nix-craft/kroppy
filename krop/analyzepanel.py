@@ -611,6 +611,15 @@ class AnalysisPanel(QDockWidget):
             worker.start()
             self._workers.append(worker)
         self._worker = self._workers[0] if self._workers else None
+        if not getattr(self, "_pool_warm_started", False):
+            self._pool_warm_started = True
+            def _warm(count=count):
+                try:
+                    from krop.workpool import warm_pool
+                    warm_pool(count)
+                except Exception:
+                    pass
+            threading.Thread(target=_warm, name="kroppy-pool-warm", daemon=True).start()
 
     def stop_workers(self, timeout=2000):
         """Ask every analysis worker to exit and wait briefly."""
@@ -1053,7 +1062,47 @@ class AnalysisPanel(QDockWidget):
         self._wake.set()
         self._refresh_progress()
 
+    def _preview_already_running(self, xref, target, rotation):
+        xref, target, rotation = int(xref), str(target), int(rotation or 0)
+        for job in getattr(self, "_p0_jobs", []) or []:
+            p = getattr(job, "payload", None) or {}
+            if (p.get("kind") == "preview" and int(p.get("xref") or 0) == xref
+                    and str(p.get("target")) == target):
+                return True
+        sched = getattr(self, "_scheduler", None)
+        if sched is not None and sched.has_job(("preview", xref, target, rotation)):
+            return True
+        return False
+
     def enqueue_preview(self, path, xref, target, rotation, token, priority):
+        # A crop change or page turn does not change the source stream. Reuse
+        # a cached encoding for this (path, xref, target) with no re-encode.
+        try:
+            from krop.pdfimage import cached_encoded
+            enc = cached_encoded(path, xref, target)
+        except Exception:
+            enc = None
+        if enc and enc.get("data"):
+            viewer = getattr(self.parent(), "viewer", None)
+            ok = False
+            reason = "no viewer"
+            if viewer is not None:
+                ok = bool(viewer.install_preview(
+                    path, int(xref), target, enc, token,
+                    int(rotation or 0), rendered=None))
+                reason = getattr(viewer, "_preview_refusal", None)
+            self._log_p0("preview xref %s %s cache hit, reused (no re-encode)%s" % (
+                xref, str(target).replace("-", ""),
+                "" if ok else (": %s" % (reason or "not drawn"))), None)
+            if ok:
+                watch = getattr(self, "_watch", None)
+                if watch and watch[2] == token:
+                    self._preview_timer.stop()
+            return
+        if self._preview_already_running(xref, target, rotation):
+            self._log_p0("preview xref %s %s skipped: already in flight" % (
+                xref, str(target).replace("-", "")), None)
+            return
         im = self._find_image(xref)
         if im is not None:
             page_index = int(im.get("page") or 1) - 1
@@ -1400,11 +1449,11 @@ class AnalysisPanel(QDockWidget):
                     self._log_p0("preview xref %s %s retried once: %s" % (
                         xref, target.replace("-", ""), "drawn" if ok else "still not drawn"), None)
                 if not ok and reason in ("superseded", "not-on-page"):
-                    # Not an error: the page or the pick changed while encoding.
-                    self._log_p0("preview xref %s %s kept, not drawn: %s" % (
-                        xref, target.replace("-", ""),
-                        "a newer pick replaced it" if reason == "superseded"
-                        else "its page is no longer shown"), None)
+                    # Not an error: the page changed, or a different target was picked.
+                    why = ("target changed" if reason == "superseded"
+                           else "page no longer shown")
+                    self._log_p0("preview xref %s %s kept, not drawn: %s (stream cached)" % (
+                        xref, target.replace("-", ""), why), None)
                     self._close_preview(xref, token)
                     if watch and watch[2] == token:
                         self._preview_timer.stop()

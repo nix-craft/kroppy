@@ -518,6 +518,7 @@ class AbstractViewerItem(QGraphicsItem):
         self._preview_path = path
         self._preview_plan = items
         self._preview_wanted = wanted
+        self._hydrate_ready_streams(path, items)
         if not items:
             self._preview_doc = None
             self._preview_choices = ()
@@ -528,41 +529,81 @@ class AbstractViewerItem(QGraphicsItem):
                 self._preview_cache[(xref, target, rot)] = True
         self.update()
 
+    def _hydrate_ready_streams(self, path, items):
+        """Reuse already-encoded streams for this plan. No re-encode."""
+        if not path or not items:
+            return
+        if not hasattr(self, "_ready_streams"):
+            self._ready_streams = {}
+        ready = self._ready_streams
+        try:
+            from krop.pdfimage import cached_encoded
+        except Exception:
+            cached_encoded = None
+        for item in items:
+            try:
+                key = (int(item["xref"]), str(item["target"]))
+            except (TypeError, ValueError, KeyError):
+                continue
+            if ready.get(key) and ready[key].get("data"):
+                continue
+            enc = None
+            if cached_encoded is not None:
+                try:
+                    enc = cached_encoded(path, key[0], key[1])
+                except Exception:
+                    enc = None
+            if enc and enc.get("data"):
+                ready[key] = enc
+
+    def _same_preview_pick(self, xref, target):
+        """True if the current page plan still wants this target for xref."""
+        plan = getattr(self, "_preview_plan", None) or []
+        target = str(target)
+        for item in plan:
+            try:
+                if int(item.get("xref") or 0) == int(xref) and str(item.get("target")) == target:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
     def install_preview(self, path, xref, target, encoded, token, rotation=0, rendered=None):
         """Store one encoded image and redraw the page from the working copy.
 
         ``rendered`` is the page the worker already drew, so the UI thread
-        does not decode the image a second time.
+        does not decode the image a second time. A stale token is not a new
+        pick: if the plan still wants this target, the stream is installed.
         """
         try:
             xref = int(xref)
         except (TypeError, ValueError):
             return False
-        self._preview_refusal = None
-        expected = (getattr(self, "_preview_tokens", None) or {}).get(xref)
-        if expected is not None and token != expected:
-            # A newer pick for this image superseded this one.
-            self._preview_refusal = "superseded"
-            return False
         if not hasattr(self, "_ready_streams"):
             self._ready_streams = {}
-        self._ready_streams[(xref, str(target))] = encoded
+        if encoded and encoded.get("data"):
+            self._ready_streams[(xref, str(target))] = encoded
         self._preview_path = path or self._preview_path
+        self._preview_refusal = None
+        expected = (getattr(self, "_preview_tokens", None) or {}).get(xref)
+        same_pick = self._same_preview_pick(xref, target)
+        if expected is not None and token != expected and not same_pick:
+            # The chosen target for this image actually changed.
+            self._preview_refusal = "superseded"
+            return False
+        if not same_pick:
+            # The page changed after the job started. Stream is kept for later.
+            self._preview_refusal = "not-on-page"
+            return False
         applied = self._apply_ready_streams()
         if rendered and rendered.get("rgb") is not None:
             self._store_rendered_page(rendered)
         if not applied:
-            plan = getattr(self, "_preview_plan", None) or []
-            if not any(int(it.get("xref") or 0) == xref and str(it.get("target")) == str(target)
-                       for it in plan):
-                # The page changed (e.g. during trimming) after the job started.
-                # The stream is kept in _ready_streams and is drawn when shown.
-                self._preview_refusal = "not-on-page"
-            else:
-                self._preview_refusal = "not-applied"
+            self._preview_refusal = "not-applied"
         if applied:
             self._preview_cache[(xref, str(target), int(rotation or 0))] = True
-            if self._busy_token is not None and token == self._busy_token and xref == self._busy_xref:
+            # Same pick: drop the hourglass even if the token is stale.
+            if self._busy_xref == xref:
                 self.clearBusy()
         self.update()
         return applied

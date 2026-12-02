@@ -287,3 +287,109 @@ def test_preview_toggle_shows_quantized_pixels_and_does_not_write(window, tmp_pa
     qapp.processEvents()
     assert w.analysisPanel.preview_plan(1) == []
     assert w.viewer.previewReady() == []
+
+
+def test_cached_preview_is_reused_on_page_change_and_crop(window, tmp_path, qapp, monkeypatch):
+    """A crop change or Next Page must not re-encode a cached (xref, target)."""
+    import time
+    from krop import imagetarget, pdfimage
+    from tests.test_lazy_schedule import _gray_pdf, _wait
+
+    encodes = []
+    renders = []
+    real_enc = imagetarget._encode_file_image_now
+
+    def wrap_enc(*a, **k):
+        encodes.append((a, k))
+        return real_enc(*a, **k)
+
+    monkeypatch.setattr(imagetarget, "_encode_file_image_now", wrap_enc)
+    real_render = pdfimage.render_page_array
+
+    def wrap_render(*a, **k):
+        renders.append((a, k))
+        return real_render(*a, **k)
+
+    monkeypatch.setattr(pdfimage, "render_page_array", wrap_render)
+
+    w = window
+    w.show()
+    qapp.processEvents()
+    w.actionAnalysis.setChecked(True)
+    w.openFile(_gray_pdf(tmp_path, 2), False)
+    panel = w.analysisPanel
+    assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 2
+                 and all(p.get("scan") == "cheap" for p in panel._pages.values()))
+    child = panel.tree.topLevelItem(0).child(0)
+    combo = panel.target_combo(child)
+    pick = "gray-4" if combo.findData("gray-4") >= 0 else [
+        combo.itemData(i) for i in range(combo.count()) if combo.itemData(i) != "keep"][0]
+    combo.setCurrentIndex(combo.findData(pick))
+    im = panel._pages[1]["images"][0]
+    assert _wait(qapp, lambda: next(c for c in im["candidates"] if c["id"] == pick).get("est_bytes") is not None)
+    # Let the first preview land, if it is going to.
+    _wait(qapp, lambda: bool(encodes) and w.viewer.hasPreview(im["xref"], pick, 0), 8)
+    qapp.processEvents()
+    n_enc, n_ren = len(encodes), len(renders)
+    assert n_enc >= 1
+    # Next Page, then back, then another preview refresh (as after a crop).
+    w.viewer.currentPageIndex = 1
+    qapp.processEvents()
+    time.sleep(0.15)
+    qapp.processEvents()
+    w.viewer.currentPageIndex = 0
+    qapp.processEvents()
+    time.sleep(0.15)
+    qapp.processEvents()
+    w._updatePreview()
+    qapp.processEvents()
+    time.sleep(0.15)
+    qapp.processEvents()
+    assert len(encodes) == n_enc
+    assert len(renders) == n_ren
+
+
+def test_stale_token_same_pick_is_installed_not_called_newer_pick():
+    """A leftover token is not 'a newer pick' when the plan still wants this target."""
+    from krop.vieweritem import ViewerItem
+
+    class Fake(object):
+        _same_preview_pick = ViewerItem._same_preview_pick
+        install_preview = ViewerItem.install_preview
+
+        def __init__(self):
+            self._preview_tokens = {10: 1}
+            self._preview_plan = [{"xref": 10, "target": "jbig2"}]
+            self._preview_path = "/tmp/x.pdf"
+            self._ready_streams = {}
+            self._preview_cache = {}
+            self._preview_wanted = set()
+            self._images = []
+            self._busy_token = 2
+            self._busy_xref = 10
+            self._preview_refusal = None
+            self.currentPageIndex = 0
+
+        def _apply_ready_streams(self):
+            return True
+
+        def update(self):
+            return
+
+        def clearBusy(self):
+            self._busy_token = None
+            self._busy_xref = None
+
+    v = Fake()
+    enc = {"data": b"jbig2"}
+    # Token 1 is stale (busy token is 2), but the pick is still jbig2.
+    assert v.install_preview("/tmp/x.pdf", 10, "jbig2", enc, token=1) is True
+    assert v._preview_refusal is None
+    assert v._ready_streams[(10, "jbig2")] is enc
+    assert v._busy_xref is None
+    # A real change of target is still superseded, but the stream is kept.
+    v._preview_plan = [{"xref": 10, "target": "keep"}]
+    v._preview_tokens[10] = 3
+    assert v.install_preview("/tmp/x.pdf", 10, "jbig2", enc, token=1) is False
+    assert v._preview_refusal == "superseded"
+    assert v._ready_streams[(10, "jbig2")] is enc

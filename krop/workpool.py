@@ -83,6 +83,26 @@ def close_pool():
         close_pool_unlocked()
 
 
+def _warmup_worker(_i):
+    # Pay for the spawn and the analyze imports once, at startup.
+    import krop.analyze  # noqa: F401
+    return True
+
+
+def warm_pool(workers=None):
+    """Start the process pool and import on each worker, off the first real job."""
+    size = max(1, int(workers or default_worker_count()))
+    if size <= 1:
+        return
+    pool = _get_pool(size)
+    if pool is None:
+        return
+    try:
+        list(pool.map(_warmup_worker, range(size)))
+    except Exception:
+        pass
+
+
 def run_page_job(job, workers=None):
     """Run analyze_page in the process pool, or in-process if the pool cannot start."""
     path = job.get("path")

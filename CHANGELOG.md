@@ -2,6 +2,12 @@
 
 This list covers kroppy's additions since the fork of krop 0.7. Entries are in reverse chronological order, newest first, each tagged Feature or Fix.
 
+## 2026-12-02
+
+- **Fix:** A cached target preview is reused when you change a crop or go to another page. The encoding is only rebuilt if the chosen target or the source image actually changed. Earlier, each page turn and each bottom-edge skip started a new 3–9 second preview job and then threw it away, logged as "a newer pick replaced it". The log now says "cache hit, reused (no re-encode)" when the stream is reused, or "kept, not drawn: page no longer shown (stream cached)" / "target changed (stream cached)" when it is not drawn.
+
+- **Fix:** The analysis process pool is warmed at startup so the first page scans do not each pay the cost of starting a worker.
+
 ## 2026-12-01
 
 - **Feature:** Lazy analysis. Opening a file runs only the quick first pass on every page, including the page on screen; nothing is scanned in full or measured. Each image's Target dropdown lists every possible target (keep, rgb-24, JPEG qualities, indexed palettes, gray, 1-bit, JBIG2, and the rest) with a dash in place of size and error. Only keep, the image as it is now, shows numbers. Picking another target computes just that entry for that image (encode, size, error, preview) and fills in its row; nothing else is measured. **Analyze all** is the explicit way to scan and measure everything. **Target for all images** (other than Recommended) measures only that one target for each image on the worker pool, with a progress bar under the dropdown. Page-level recommendations stay blank until something is measured. Each on-demand measurement is logged with its page, image, target, worker and milliseconds.
