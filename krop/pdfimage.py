@@ -67,27 +67,41 @@ def _compact_plane(encoded):
         pass
 
 
+def _cleanup_key(explicit=None):
+    if explicit is not None:
+        return str(explicit)
+    try:
+        from krop.cleanup import current_cleanup_key
+        return current_cleanup_key()
+    except Exception:
+        return "off"
+
+
+def _cache_key(path, xref, target, cleanup_key=None):
+    return (os.path.abspath(path), int(xref), str(target), _cleanup_key(cleanup_key))
+
+
 def remember(path, xref, target, encoded, entry, stages=None):
     stored = dict(encoded)
     _compact_plane(stored)
     stored.pop("recon", None)
-    _CACHE[(os.path.abspath(path), int(xref), str(target))] = {
+    _CACHE[_cache_key(path, xref, target, (encoded or {}).get("cleanup_key"))] = {
         "encoded": stored, "entry": entry, "stages": list(stages or []),
     }
 
 
 def cached_entry(path, xref, target):
-    item = _CACHE.get((os.path.abspath(path), int(xref), str(target)))
+    item = _CACHE.get(_cache_key(path, xref, target))
     return None if item is None else item.get("entry")
 
 
 def cached_encoded(path, xref, target):
-    item = _CACHE.get((os.path.abspath(path), int(xref), str(target)))
+    item = _CACHE.get(_cache_key(path, xref, target))
     return None if item is None else item.get("encoded")
 
 
 def cached_stages(path, xref, target):
-    item = _CACHE.get((os.path.abspath(path), int(xref), str(target)))
+    item = _CACHE.get(_cache_key(path, xref, target))
     return [] if item is None else list(item.get("stages") or [])
 
 
@@ -282,6 +296,14 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
             log("SAVE", "skip %s target=keep %s" % (prefix, before))
             skipped += 1
             continue
+        try:
+            from krop.cleanup import load_settings, log_cleanup
+            _opts = load_settings()
+            if _opts is not None and _opts.enabled() and str(target) not in ("jbig2", "1bpp"):
+                log_cleanup(img.get("page"), img.get("xref"), None,
+                            skipped="target=%s not 1-bit" % target)
+        except Exception:
+            pass
         # Reuse the stream already encoded for the preview when the image bytes
         # in the output are the same as the source (the crop did not change it).
         cached = None
@@ -335,6 +357,12 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
                 log("SAVE", "reused (cropped cached bitmap) %s target=%s time=%.3fs rect=%s → size=%s (%d bytes)" % (
                     prefix, target, float(cropped.get("crop_ms") or res.get("elapsed") or 0),
                     rect, _fmt_size(n_after), n_after))
+                if cropped.get("cleanup"):
+                    try:
+                        from krop.cleanup import log_cleanup
+                        log_cleanup(img.get("page"), img.get("xref"), cropped.get("cleanup"))
+                    except Exception:
+                        pass
                 reused += 1
                 armed += 1
             else:
@@ -479,17 +507,39 @@ def crop_cached_encoding(cached, rect, target):
         L, T, R, B = [int(v) for v in rect]
     except (TypeError, ValueError):
         return None
-    h, w = int(plane.shape[0]), int(plane.shape[1])
+    # Prefer the uncleaned plane so cleanup runs after the hard crop.
+    src = cached.get("plane_raw")
+    if src is None:
+        src = plane
+    h, w = int(src.shape[0]), int(src.shape[1])
     if L < 0 or T < 0 or R > w or B > h or R <= L or B <= T:
         return None
-    cropped = np.ascontiguousarray(plane[T:B, L:R])
+    cropped = np.ascontiguousarray(src[T:B, L:R])
     tid = str(target)
     kind = cached.get("plane_kind")
     out = None
+    cleanup_stats = None
     try:
         if tid in ("jbig2", "1bpp") or kind == "bilevel":
+            try:
+                from krop.cleanup import apply_cleanup, load_settings
+                opts = load_settings()
+                if opts is not None and opts.enabled():
+                    ink = np.asarray(cropped, dtype=np.uint8) <= 127
+                    ink, cleanup_stats = apply_cleanup(ink, opts, dpi=600)
+                    cropped = np.ascontiguousarray((~ink).astype(np.uint8) * 255)
+            except Exception:
+                cleanup_stats = None
             out = encode_bilevel_plane(
                 cropped, prefer_jbig2=(tid == "jbig2"), thresh=cached.get("thresh"))
+            if out is not None:
+                out["cleanup"] = cleanup_stats
+                if cleanup_stats is not None:
+                    try:
+                        from krop.cleanup import current_cleanup_key
+                        out["cleanup_key"] = current_cleanup_key()
+                    except Exception:
+                        pass
         elif tid in ("gray-2", "gray-4", "gray-8") or kind == "gray":
             bits = int(cached.get("plane_bits") or (tid.split("-")[1] if tid.startswith("gray-") else 8))
             bpc = 8 if bits >= 8 else bits

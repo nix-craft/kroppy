@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Feature:** 1-bit pages can be cleaned after the hard crop: despeckle, fill solid holes, and straighten edges. The fill and edge steps are a port of the pdf-fill-solid command (desky-scan-tools, commit 7ff95a3); changes in either copy must be applied to the other, and the parity test must stay passing. Controls are on the Advanced tab, with the same numeric defaults as that command (despeckle is off by default). Cleanup runs only for JBIG2 and CCITT targets, is included in the preview, is cached under the current settings (a change of settings starts a new encode), and is applied to the cropped bitmap on Save. Each page logs a CLEANUP line with pixels changed and the time taken.
+
 - **Fix:** If the preview already on screen is the same page, image, and target, a crop tweak no longer reinstalls or repaints it, and the log gets one "already shown" line instead of a cache-hit line for every adjustment.
 
 - **Fix:** After a hard crop, Save crops cached 1-bit encodings in parallel on the analysis worker count, then installs them in page order. The log records "cropped-bitmap reuse phase" with the worker count and wall time. A 16-page save that used to spend about 8 seconds on this step, one page after another, should now finish it in about 2 seconds on 4 cores.

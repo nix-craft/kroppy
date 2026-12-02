@@ -672,13 +672,24 @@ def encode_bilevel_plane(white, prefer_jbig2=False, thresh=None, max_err=0, mean
     return _blob(data, keys, "CCITT", recon, max_err, mean, over, thresh=thresh, p995=p995)
 
 
-def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, max_err=None):
+def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, max_err=None, dpi=600, cleanup=None):
     """Otsu (pdf-to-jbig2.py) then JBIG2 or CCITT group 4 (pdf-hardcrop.ccitt_encode)."""
     from PIL import Image
     rgb = _as_rgb(arr)
     g, _chroma = _luma_and_chroma(rgb)
     t = fixed_thresh if fixed_thresh is not None else otsu(g)
     ink = despeckle(g <= t, despeckle_n)
+    raw_ink = np.asarray(ink, dtype=bool)
+    cleanup_stats = None
+    cleanup_key = "off"
+    try:
+        from krop.cleanup import apply_cleanup, load_settings
+        opts = cleanup if cleanup is not None else load_settings()
+        cleanup_key = opts.key() if opts is not None else "off"
+        if opts is not None and opts.enabled():
+            ink, cleanup_stats = apply_cleanup(ink, opts, dpi=dpi or 600)
+    except Exception:
+        cleanup_stats = None
     bw = Image.fromarray(((~ink) * 255).astype(np.uint8)).convert("1")
     height, width = g.shape
     white = np.array(bw.convert("L"), dtype=np.uint8)
@@ -688,9 +699,14 @@ def encode_bilevel(arr, prefer_jbig2=False, despeckle_n=0, fixed_thresh=None, ma
     mx, mean, p995 = _gray_against_color(white, rgb)
     stage("compare")
     over = max_err is not None and mx > int(max_err)
-    return encode_bilevel_plane(
+    out = encode_bilevel_plane(
         white, prefer_jbig2=prefer_jbig2, thresh=t,
         max_err=mx, mean=mean, p995=p995, over=over)
+    if out is not None:
+        out["plane_raw"] = np.ascontiguousarray((~raw_ink).astype(np.uint8) * 255)
+        out["cleanup"] = cleanup_stats
+        out["cleanup_key"] = cleanup_key
+    return out
 
 
 # --- pdf-hardcrop.py encode path ------------------------------------------

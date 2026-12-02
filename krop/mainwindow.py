@@ -329,6 +329,7 @@ class MainWindow(QMainWindow):
             advanced.insertWidget(index, self.checkRecoverCrops)
         else:
             self.ui.tabAdvanced.layout().addWidget(self.checkRecoverCrops)
+        self._setup_cleanup_controls()
         # [skip-region patch] minimum white gap that counts as a break between regions
         self.spinMinGap = QSpinBox(self)
         self.spinMinGap.setRange(1, 500)
@@ -953,7 +954,182 @@ class MainWindow(QMainWindow):
             log("ERROR", "chosen encodings not applied: %r\n%s" % (
                 err, traceback.format_exc().rstrip()))
 
+    def _setup_cleanup_controls(self):
+        """Cleanup group on the Advanced tab: despeckle, fill holes, straighten edges."""
+        from krop.qt import (
+            QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+            QLabel, QSizePolicy, QSpinBox, QWidget,
+        )
+        from krop.cleanup import load_settings, save_settings
+
+        opts = load_settings()
+        group = QGroupBox(self.tr("Cleanup"), self.ui.tabAdvanced)
+        group.setObjectName("groupCleanup")
+        group.setToolTip(self.tr(
+            "Cleanup of 1-bit pages (JBIG2 or CCITT) after the hard crop. "
+            "Sizes are at 600 dpi and are scaled to each image. "
+            "The same fill and edge steps as the pdf-fill-solid command; "
+            "changes here and in that command should be kept in sync."))
+        form = QFormLayout(group)
+        try:
+            grow = QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        except AttributeError:
+            grow = QFormLayout.AllNonFixedFieldsGrow
+        form.setFieldGrowthPolicy(grow)
+
+        def _spin(lo, hi, value, suffix, tooltip, is_float=False, decimals=2):
+            box = QDoubleSpinBox() if is_float else QSpinBox()
+            if is_float:
+                box.setDecimals(decimals)
+                box.setSingleStep(10 ** (-decimals))
+            box.setRange(lo, hi)
+            box.setValue(value)
+            if suffix:
+                box.setSuffix(suffix)
+            box.setToolTip(tooltip)
+            try:
+                hpol, vpol = QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+            except AttributeError:
+                hpol, vpol = QSizePolicy.Minimum, QSizePolicy.Fixed
+            box.setSizePolicy(hpol, vpol)
+            return box
+
+        self.checkCleanupDespeckle = QCheckBox(self.tr("Despeckle"), group)
+        self.checkCleanupDespeckle.setObjectName("cleanupDespeckle")
+        self.spinCleanupDespeckle = _spin(
+            1, 200, opts.despeckle_size, " px",
+            self.tr("Remove 8-connected black specks of at most this many pixels (at 600 dpi)."))
+        self.checkCleanupDespeckle.setChecked(opts.despeckle)
+        row = QWidget(group)
+        row_l = QHBoxLayout(row)
+        row_l.setContentsMargins(0, 0, 0, 0)
+        row_l.addWidget(self.checkCleanupDespeckle)
+        row_l.addWidget(self.spinCleanupDespeckle)
+        row_l.addStretch(1)
+        form.addRow(row)
+
+        self.checkCleanupFill = QCheckBox(self.tr("Fill solid holes"), group)
+        self.checkCleanupFill.setObjectName("cleanupFill")
+        self.checkCleanupFill.setChecked(opts.fill)
+        form.addRow(self.checkCleanupFill)
+        self.spinCleanupMaxHole = _spin(1, 10000, opts.max_hole, " px",
+            self.tr("Maximum hole area in pixels at 600 dpi (pdf-fill-solid --max-hole)."))
+        self.spinCleanupSurround = _spin(0, 1, opts.surround, "",
+            self.tr("Minimum black fraction of the 1-pixel ring around a hole (--surround)."),
+            is_float=True, decimals=2)
+        self.spinCleanupDensity = _spin(0, 1, opts.density, "",
+            self.tr("Minimum local black density around a hole (--density)."),
+            is_float=True, decimals=2)
+        self.spinCleanupWindow = _spin(3, 99, opts.window, " px",
+            self.tr("Density window in pixels at 600 dpi (--window)."))
+        form.addRow(self.tr("Max hole"), self.spinCleanupMaxHole)
+        form.addRow(self.tr("Surround"), self.spinCleanupSurround)
+        form.addRow(self.tr("Density"), self.spinCleanupDensity)
+        form.addRow(self.tr("Window"), self.spinCleanupWindow)
+
+        self.checkCleanupEdges = QCheckBox(self.tr("Straighten edges"), group)
+        self.checkCleanupEdges.setObjectName("cleanupEdges")
+        self.checkCleanupEdges.setChecked(opts.edges)
+        form.addRow(self.checkCleanupEdges)
+        self.spinCleanupEdgeMinRun = _spin(2, 200, opts.edge_min_run, " px",
+            self.tr("Minimum straight edge length in pixels at 600 dpi (--edge-min-run)."))
+        self.spinCleanupEdgeMaxNotch = _spin(1, 20, opts.edge_max_notch, " px",
+            self.tr("Maximum notch width filled along a straight edge (--edge-max-notch)."))
+        self.spinCleanupEdgePasses = _spin(1, 8, opts.edge_passes, "",
+            self.tr("Number of edge-straightening passes (--edge-passes)."))
+        self.checkCleanupBumps = QCheckBox(self.tr("Remove 1-px bumps"), group)
+        self.checkCleanupBumps.setObjectName("cleanupBumps")
+        self.checkCleanupBumps.setChecked(opts.edge_bumps)
+        self.checkCleanupBumps.setToolTip(self.tr(
+            "Remove isolated 1-pixel black bumps on straight edges (off is --no-bumps)."))
+        form.addRow(self.tr("Min run"), self.spinCleanupEdgeMinRun)
+        form.addRow(self.tr("Max notch"), self.spinCleanupEdgeMaxNotch)
+        form.addRow(self.tr("Passes"), self.spinCleanupEdgePasses)
+        form.addRow(self.checkCleanupBumps)
+
+        self._cleanup_widgets = {
+            "fill": [self.spinCleanupMaxHole, self.spinCleanupSurround,
+                     self.spinCleanupDensity, self.spinCleanupWindow],
+            "edges": [self.spinCleanupEdgeMinRun, self.spinCleanupEdgeMaxNotch,
+                      self.spinCleanupEdgePasses, self.checkCleanupBumps],
+            "despeckle": [self.spinCleanupDespeckle],
+        }
+        self.checkCleanupDespeckle.toggled.connect(self._on_cleanup_setting_changed)
+        self.checkCleanupFill.toggled.connect(self._on_cleanup_setting_changed)
+        self.checkCleanupEdges.toggled.connect(self._on_cleanup_setting_changed)
+        self.checkCleanupBumps.toggled.connect(self._on_cleanup_setting_changed)
+        for box in (self.spinCleanupDespeckle, self.spinCleanupMaxHole, self.spinCleanupSurround,
+                    self.spinCleanupDensity, self.spinCleanupWindow, self.spinCleanupEdgeMinRun,
+                    self.spinCleanupEdgeMaxNotch, self.spinCleanupEdgePasses):
+            box.valueChanged.connect(self._on_cleanup_setting_changed)
+        self._sync_cleanup_enabled()
+
+        advanced = getattr(self.ui, "verticalLayout_5", None)
+        if advanced is not None:
+            # Above the recover-crops checkbox, itself above the expanding spacer.
+            rec = getattr(self, "checkRecoverCrops", None)
+            index = advanced.indexOf(rec) if rec is not None else -1
+            if index >= 0:
+                advanced.insertWidget(index, group)
+            else:
+                advanced.insertWidget(max(0, advanced.count() - 1), group)
+        else:
+            self.ui.tabAdvanced.layout().addWidget(group)
+        self.cleanupGroup = group
+
+    def _cleanup_settings_from_ui(self):
+        from krop.cleanup import CleanupSettings
+        return CleanupSettings(
+            despeckle=self.checkCleanupDespeckle.isChecked(),
+            despeckle_size=int(self.spinCleanupDespeckle.value()),
+            fill=self.checkCleanupFill.isChecked(),
+            max_hole=int(self.spinCleanupMaxHole.value()),
+            surround=float(self.spinCleanupSurround.value()),
+            density=float(self.spinCleanupDensity.value()),
+            window=int(self.spinCleanupWindow.value()),
+            edges=self.checkCleanupEdges.isChecked(),
+            edge_min_run=int(self.spinCleanupEdgeMinRun.value()),
+            edge_max_notch=int(self.spinCleanupEdgeMaxNotch.value()),
+            edge_bumps=self.checkCleanupBumps.isChecked(),
+            edge_passes=int(self.spinCleanupEdgePasses.value()),
+        )
+
+    def _sync_cleanup_enabled(self):
+        widgets = getattr(self, "_cleanup_widgets", None) or {}
+        for box in widgets.get("despeckle") or []:
+            box.setEnabled(self.checkCleanupDespeckle.isChecked())
+        for box in widgets.get("fill") or []:
+            box.setEnabled(self.checkCleanupFill.isChecked())
+        for box in widgets.get("edges") or []:
+            box.setEnabled(self.checkCleanupEdges.isChecked())
+
+    def _on_cleanup_setting_changed(self, *_args):
+        from krop.cleanup import save_settings
+        self._sync_cleanup_enabled()
+        try:
+            save_settings(self._cleanup_settings_from_ui())
+        except Exception:
+            return
+        self._invalidate_cleanup_previews()
+
+    def _invalidate_cleanup_previews(self):
+        """Drop on-screen previews so a settings change is encoded and drawn again."""
+        viewer = getattr(self, "viewer", None)
+        if viewer is not None:
+            try:
+                viewer._ready_streams = {}
+                viewer._preview_cache = {}
+                viewer._preview_shown_logged = set()
+                viewer.clearPreviews()
+            except Exception:
+                pass
+        try:
+            self._updatePreview()
+        except Exception:
+            pass
+
     def hardCropFile(self, outputFileName):
+
         """Physically crop embedded images to the visible box. Never fails the save."""
         try:
             from krop.hardcrop import hardcrop_file

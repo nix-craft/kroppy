@@ -947,7 +947,12 @@ def encode_file_image(path, xref, target_id, stored_bytes, filt):
     target_id = str(target_id)
     if target_id == "keep":
         return _entry("keep", 0, 0, 0, False, stored, filt or "keep", stored)
-    key = (os.path.abspath(path), int(xref), target_id)
+    try:
+        from krop.cleanup import current_cleanup_key
+        _ck = current_cleanup_key()
+    except Exception:
+        _ck = "off"
+    key = (os.path.abspath(path), int(xref), target_id, _ck)
     while True:
         lock = _encode_lock()
         with lock:
@@ -1017,6 +1022,12 @@ def _encode_timed(path, xref, target_id, stored, filt):
     if src and src.get("sha"):
         encoded["source_sha"] = src["sha"]
     remember(os.path.abspath(path), int(xref), target_id, encoded, entry, stages_take())
+    if encoded and encoded.get("cleanup"):
+        try:
+            from krop.cleanup import log_cleanup
+            log_cleanup("?", xref, encoded.get("cleanup"))
+        except Exception:
+            pass
     return entry
 
 
