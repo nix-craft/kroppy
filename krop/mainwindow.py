@@ -760,7 +760,9 @@ class MainWindow(QMainWindow):
         #     return
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        progress = self._saveProgress()
         try:
+            self._saveStep(progress, self.tr("Cropping pages..."), 2)
             pdf = PdfFile()
             pdf.loadFromFile(inputFileName)
             cropper = PdfCropper()
@@ -780,12 +782,18 @@ class MainWindow(QMainWindow):
             else:
                 cropper.writeToFile(outputFileName)
             if self.ui.checkHardCrop.isChecked():
+                self._saveStep(progress, self.tr("Hard cropping images..."), 8)
                 self.hardCropFile(outputFileName)
-            self._applyChosenEncodings(outputFileName, source_pages=list(pages))
+            self._saveStep(progress, self.tr("Encoding images..."), 15)
+            self._applyChosenEncodings(outputFileName, source_pages=list(pages),
+                                       progress=self._saveEncodeProgress(progress))
+            self._saveStep(progress, self.tr("Done"), 100)
             from krop.activitylog import note_clean_save
             note_clean_save()
+            self._closeSaveProgress(progress)
             QApplication.restoreOverrideCursor()
         except PdfEncryptedError as err:
+            self._closeSaveProgress(progress)
             QApplication.restoreOverrideCursor()
             import traceback
             log("ERROR", traceback.format_exc().rstrip())
@@ -793,8 +801,8 @@ class MainWindow(QMainWindow):
                     self.tr("This PDF needs to be decrypted before cropping. "
                         "You could try to do that using qpdf:"
                         "\nqpdf --password='hello' --decrypt encrypted.pdf decrypted.pdf"))
-            raise err
         except IOError as err:
+            self._closeSaveProgress(progress)
             QApplication.restoreOverrideCursor()
             import traceback
             log("ERROR", traceback.format_exc().rstrip())
@@ -804,6 +812,7 @@ class MainWindow(QMainWindow):
                         "the selected file."
                         "\n\nThe official error is:\n\n{0}").format(err))
         except Exception as err:
+            self._closeSaveProgress(progress)
             QApplication.restoreOverrideCursor()
             import traceback
             log("ERROR", traceback.format_exc().rstrip())
@@ -819,9 +828,74 @@ class MainWindow(QMainWindow):
                 self.showWarning(self.tr("Something got in our way"),
                         self.tr("The following unexpected error has occured:"
                         "\n\n{0}").format(err))
-                raise err
+                # Not re-raised: an exception escaping a PyQt slot aborts the app.
 
-    def _applyChosenEncodings(self, outputFileName, source_pages=None):
+    def _saveProgress(self):
+        """Modal progress for Save: crop, hard crop, then one step per image encode.
+
+        None when the window is hidden (kroppy --go): pumping events there would
+        run the queued close/quit in the middle of the save.
+        """
+        if not self.isVisible():
+            return None
+        try:
+            dlg = QProgressDialog(self.tr("Saving..."), None, 0, 100, self)
+            dlg.setWindowTitle(self.tr("Saving"))
+            dlg.setWindowModality(Qt.WindowModality.WindowModal)
+            dlg.setMinimumDuration(0)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setValue(0)
+            dlg.show()
+            QApplication.processEvents()
+            return dlg
+        except Exception as err:
+            log("SAVE", "progress dialog unavailable: %r" % err)
+            return None
+
+    def _saveStep(self, dlg, label, value):
+        if dlg is None:
+            return
+        try:
+            if label:
+                dlg.setLabelText(label)
+                log("SAVE", "progress %d%% %s" % (int(value), label))
+            dlg.setValue(int(value))
+            QApplication.processEvents()
+        except Exception:
+            pass
+
+    def _saveEncodeProgress(self, dlg):
+        """Callback for apply_targets_to_file: encodes fill 15-95%, install the rest."""
+        def report(label, done, total):
+            if dlg is None:
+                return
+            try:
+                frac = (float(done) / float(total)) if total else 1.0
+                value = 15 + int(80 * frac)
+                if label and label.startswith("Installing"):
+                    value = 96
+                if label:
+                    text = label
+                    if label.startswith("Encoded"):
+                        text = "%s — %d of %d images done" % (label, int(done), int(total))
+                    dlg.setLabelText(text)
+                dlg.setValue(min(99, value))
+                QApplication.processEvents()
+            except Exception:
+                pass
+        return report
+
+    def _closeSaveProgress(self, dlg):
+        if dlg is None:
+            return
+        try:
+            dlg.close()
+            dlg.deleteLater()
+        except Exception:
+            pass
+
+    def _applyChosenEncodings(self, outputFileName, source_pages=None, progress=None):
         """After hard crop, encode each image to its Analysis target, then optionally dedup."""
         try:
             from krop.pdfimage import apply_targets_to_file
@@ -837,7 +911,8 @@ class MainWindow(QMainWindow):
                 except Exception as err:
                     log("SAVE", "could not read Analysis targets: %r" % err)
             apply_targets_to_file(
-                outputFileName, plan, source_pages=source_pages, dedup=dedup)
+                outputFileName, plan, source_pages=source_pages, dedup=dedup,
+                progress=progress)
         except Exception as err:
             import traceback
             log("ERROR", "chosen encodings not applied: %r\n%s" % (

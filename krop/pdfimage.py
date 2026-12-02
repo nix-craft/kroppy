@@ -192,7 +192,7 @@ def _source_page_for(out_page, source_pages):
         return None
 
 
-def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
+def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, progress=None):
     """Encode each output image to its Analysis target after hard crop, then install.
 
     Matching is by source page and image order, because a hard crop rewrites
@@ -229,6 +229,8 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
     skipped = 0
     errors = 0
     pending_now = 0
+    reused = 0
+    tasks = []
     for img in images:
         src_page = _source_page_for(img["page"], source_pages)
         key = (src_page, img["index"]) if src_page is not None else None
@@ -253,18 +255,57 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
             log("SAVE", "skip %s target=keep %s" % (prefix, before))
             skipped += 1
             continue
+        # Reuse the stream already encoded for the preview when the image bytes
+        # in the output are the same as the source (the crop did not change it).
+        cached = None
+        if item is not None and item.get("path") and item.get("xref") is not None:
+            try:
+                cached = cached_encoded(item.get("path"), item.get("xref"), target)
+            except Exception:
+                cached = None
+        if cached and cached.get("data"):
+            if img.get("sha") and cached.get("source_sha") == img.get("sha"):
+                arm_save(img["sha"], cached)
+                n_after = len(cached["data"])
+                log("SAVE", "reused %s target=%s cached preview stream (crop unchanged) %s → size=%s (%d bytes)" % (
+                    prefix, target, before, _fmt_size(n_after), n_after))
+                reused += 1
+                armed += 1
+                continue
+            log("SAVE", "re-encode %s target=%s: cached stream is for a different crop (source xref %s)" % (
+                prefix, target, item.get("xref")))
         if pending:
             pending_now += 1
             log("SAVE", "pending %s target=%s encoded at save time; %s" % (
                 prefix, target, before))
         else:
             log("SAVE", "encode %s target=%s %s" % (prefix, target, before))
-        t0 = time.perf_counter()
+        tasks.append((img, target, prefix))
+
+    workers = 1
+    try:
+        from krop.workpool import default_worker_count
+        workers = max(1, int(default_worker_count()))
+    except Exception:
+        workers = max(1, int(os.cpu_count() or 1))
+    workers = min(workers, max(1, len(tasks)))
+    _report(progress, "Encoding images", 0, len(tasks))
+    results = _encode_parallel(output_path, tasks, workers, progress, log)
+    log("SAVE", "encode phase images=%d workers=%d (threads) wall=%.3fs" % (
+        len(tasks), workers, results.get("wall", 0.0)))
+
+    for i, (img, target, prefix) in enumerate(tasks):
+        res = results["items"][i] or {}
+        err = res.get("error")
+        elapsed = float(res.get("elapsed") or 0.0)
+        if err is not None:
+            log("ERROR", "encode failed %s target=%s after %.3fs: %r\n%s" % (
+                prefix, target, elapsed, err, res.get("trace") or ""))
+            errors += 1
+            continue
         try:
-            entry = encode_file_image(
-                output_path, img["xref"], target, img["bytes"], img["filter"])
+            entry = res.get("entry")
             enc = cached_encoded(output_path, img["xref"], target)
-            elapsed = time.perf_counter() - t0
             if not enc or not enc.get("data"):
                 note = ""
                 if isinstance(entry, dict):
@@ -282,15 +323,14 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
             except (TypeError, ValueError):
                 after_bpc = 0
             after_n = len(enc["data"])
-            log("SAVE", "encoded %s target=%s time=%.3fs after filter=%s bpc=%s size=%s (%d bytes)" % (
-                prefix, target, elapsed, after_filt, after_bpc or "-",
-                _fmt_size(after_n), after_n))
+            log("SAVE", "encoded %s target=%s worker=%s start=+%.3fs end=+%.3fs time=%.3fs after filter=%s bpc=%s size=%s (%d bytes)" % (
+                prefix, target, res.get("worker"), res.get("start", 0.0), res.get("end", 0.0),
+                elapsed, after_filt, after_bpc or "-", _fmt_size(after_n), after_n))
             armed += 1
         except Exception as err:
-            elapsed = time.perf_counter() - t0
             import traceback
-            log("ERROR", "encode failed %s target=%s after %.3fs: %r\n%s" % (
-                prefix, target, elapsed, err, traceback.format_exc().rstrip()))
+            log("ERROR", "recording encode failed %s target=%s: %r\n%s" % (
+                prefix, target, err, traceback.format_exc().rstrip()))
             errors += 1
 
     for key, item in by_src.items():
@@ -300,6 +340,7 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
             item.get("page"), item.get("index"), item.get("xref"), item.get("target")))
 
     applied = 0
+    _report(progress, "Installing encoded images", len(tasks), len(tasks))
     try:
         applied = apply_cached_choices(output_path, dedup=dedup)
     except Exception as err:
@@ -332,10 +373,83 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
                     img["page"], img["xref"], item.get("target"), img["filter"],
                     img["bpc"], _fmt_size(img["bytes"]), img["bytes"]))
 
-    log("SAVE", "done applied=%d armed=%d skipped=%d pending-at-save=%d errors=%d file %s → %s (%d → %d bytes)" % (
-        applied, armed, skipped, pending_now, errors,
+    log("SAVE", "done applied=%d armed=%d reused=%d skipped=%d pending-at-save=%d errors=%d file %s → %s (%d → %d bytes)" % (
+        applied, armed, reused, skipped, pending_now, errors,
         _fmt_size(before_size), _fmt_size(after_size), before_size, after_size))
     return applied
+
+
+def _report(progress, label, done, total):
+    """Call the save progress callback; it must never break the save."""
+    if progress is None:
+        return
+    try:
+        progress(label, int(done), int(total))
+    except Exception:
+        pass
+
+
+def _encode_parallel(output_path, tasks, workers, progress=None, log=None):
+    """Encode each (img, target, prefix) on a thread pool; results in task order.
+
+    The encoders (desky jbig2/jpegtran, numpy, zlib) release the GIL, and the
+    encode cache is in-process, so threads are used rather than processes.
+    The calling thread waits in short slices and calls ``progress`` between
+    them, so a UI caller can keep its event loop running.
+    """
+    import threading
+    import time
+    import traceback
+    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+    from krop.imagetarget import encode_file_image
+
+    t0 = time.perf_counter()
+    items = [None] * len(tasks)
+
+    def run(i):
+        img, target, prefix = tasks[i]
+        start = time.perf_counter()
+        name = threading.current_thread().name.rsplit("_", 1)[-1]
+        if log is not None:
+            try:
+                log("SAVE", "encode start %s target=%s worker=%s at +%.3fs" % (
+                    prefix, target, name, start - t0))
+            except Exception:
+                pass
+        out = {"worker": name, "start": start - t0}
+        try:
+            out["entry"] = encode_file_image(
+                output_path, img["xref"], target, img["bytes"], img["filter"])
+        except Exception as err:
+            out["error"] = err
+            out["trace"] = traceback.format_exc().rstrip()
+        end = time.perf_counter()
+        out["end"] = end - t0
+        out["elapsed"] = end - start
+        return out
+
+    if not tasks:
+        return {"items": items, "wall": 0.0}
+    done_n = 0
+    with ThreadPoolExecutor(max_workers=max(1, int(workers)), thread_name_prefix="save") as pool:
+        futures = {pool.submit(run, i): i for i in range(len(tasks))}
+        pending = set(futures)
+        while pending:
+            finished, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                i = futures[fut]
+                try:
+                    items[i] = fut.result()
+                except Exception as err:
+                    items[i] = {"error": err, "trace": traceback.format_exc().rstrip()}
+                done_n += 1
+                img, target, _prefix = tasks[i]
+                _report(progress, "Encoded page %s of %s (%s)" % (
+                    img.get("page"), "?" if not tasks else max(t[0].get("page") or 0 for t in tasks),
+                    target), done_n, len(tasks))
+            if not finished:
+                _report(progress, None, done_n, len(tasks))
+    return {"items": items, "wall": time.perf_counter() - t0}
 
 
 def _flate_for_save(enc):

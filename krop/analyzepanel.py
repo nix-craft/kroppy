@@ -49,9 +49,11 @@ def _log_job(event, job, elapsed=None, error=None, result=None, note=None, worke
         from krop.activitylog import is_verbose, log
     except Exception:
         return
-    if not is_verbose():
-        return
     kind = (job or {}).get("kind") or "job"
+    # Page scans (first pass / full) and measurements are logged at info level
+    # so parallelism can be judged from the sidecar log; previews stay verbose.
+    if (kind not in ("page", "measure") or event == "queued") and not is_verbose():
+        return
     page = (job or {}).get("page")
     page_s = "p%d" % (int(page) + 1) if page is not None else "p?"
     parts = [event]
@@ -1196,6 +1198,15 @@ class AnalysisPanel(QDockWidget):
                 return
             pages.append(rec)
             images.extend(rec.get("images") or [])
+        if not getattr(self, "_analysis_logged_total", True):
+            self._analysis_logged_total = True
+            try:
+                import time as _time
+                from krop.activitylog import log
+                log("ANALYZE", "analysis done pages=%d images=%d wall=%.1fs" % (
+                    len(pages), len(images), _time.monotonic() - float(self._analysis_t0)))
+            except Exception:
+                pass
         try:
             from krop.analyze import _document, analyze_lines
             from krop.activitylog import log
@@ -1338,10 +1349,30 @@ class AnalysisPanel(QDockWidget):
             if isinstance(result, dict) and result.get("entry"):
                 self._apply_measure(payload, result["entry"])
             if isinstance(result, dict) and result.get("encoded"):
-                if viewer is None or not viewer.install_preview(
+                ok = viewer is not None and viewer.install_preview(
+                    payload.get("path"), int(xref), target, result["encoded"], token,
+                    int(payload.get("rotation") or 0), rendered=result.get("rendered"))
+                reason = getattr(viewer, "_preview_refusal", None) if viewer is not None else "no viewer"
+                if not ok and reason == "not-applied":
+                    # Retry once: the working copy may have been rebuilt mid-install.
+                    ok = viewer.install_preview(
                         payload.get("path"), int(xref), target, result["encoded"], token,
-                        int(payload.get("rotation") or 0), rendered=result.get("rendered")):
-                    raise RuntimeError("preview was not drawn")
+                        int(payload.get("rotation") or 0), rendered=result.get("rendered"))
+                    reason = getattr(viewer, "_preview_refusal", None)
+                    self._log_p0("preview xref %s %s retried once: %s" % (
+                        xref, target.replace("-", ""), "drawn" if ok else "still not drawn"), None)
+                if not ok and reason in ("superseded", "not-on-page"):
+                    # Not an error: the page or the pick changed while encoding.
+                    self._log_p0("preview xref %s %s kept, not drawn: %s" % (
+                        xref, target.replace("-", ""),
+                        "a newer pick replaced it" if reason == "superseded"
+                        else "its page is no longer shown"), None)
+                    self._close_preview(xref, token)
+                    if watch and watch[2] == token:
+                        self._preview_timer.stop()
+                    return
+                if not ok:
+                    raise RuntimeError("preview was not drawn (%s)" % (reason or "unknown"))
             elif isinstance(result, dict):
                 # A measurement dict is not pixels. Never hand it to the image converter.
                 note = (result.get("entry") or {}).get("note") or "preview produced no image stream"
@@ -1627,6 +1658,7 @@ class AnalysisPanel(QDockWidget):
                     "page": page_no,
                     "index": index,
                     "xref": im.get("xref"),
+                    "path": getattr(self, "_path", None),
                     "target": str(target or "keep"),
                     "pending": bool(pending),
                 })
@@ -1717,6 +1749,17 @@ class AnalysisPanel(QDockWidget):
         self._arrived = 0
         self._total = int(count)
         self._pages = {}
+        import time as _time
+        self._analysis_t0 = _time.monotonic()
+        self._analysis_logged_total = False
+        try:
+            from krop.activitylog import log
+            from krop.workpool import default_worker_count
+            workers = int(getattr(self, "_worker_count", 0) or default_worker_count())
+            log("ANALYZE", "analysis start pages=%d workers=%d (page scans in a %d-process pool; measures on %d threads)" % (
+                int(count), workers, workers, workers))
+        except Exception:
+            pass
         try:
             self.tree.clear()
             self.summary.setText("Analyzing… 0/%d" % count)

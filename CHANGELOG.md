@@ -4,6 +4,16 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Feature:** Save shows a progress window: cropping, hard cropping, then one step per image, e.g. "Encoded page 7 of 16 (jbig2) — 5 of 16 images done", then installing. The window stays responsive while images encode. It is skipped for `kroppy --go`.
+
+- **Feature:** Save encodes images in parallel on as many threads as analysis workers, then installs them in page order. The log records the worker count, each image's start and end time, worker, and encode time, and the wall time of the encode phase. An image whose bytes are unchanged by the crop reuses the stream already encoded for its preview instead of encoding again; the log says "reused" or "re-encode".
+
+- **Fix:** "failed preview … preview was not drawn" no longer appears while trimming. A preview that finishes after its page was left, or after a newer pick for that image, is kept and drawn when the page is shown again, and the log says why it was not drawn. A preview that fails to install for another reason is retried once.
+
+- **Fix:** Errors during Save are no longer re-raised out of the Save action, which could abort the app on macOS.
+
+- **Feature:** At the info log level, the run log records the analysis worker count, every page scan (first pass or full) and measurement start and finish with its worker and time, and the total analysis wall time.
+
 - **Feature:** Save applies each image's chosen Analysis target after the hard crop, as a separate step. Hard crop still keeps the current encoding; then each non-keep target (1-bit JBIG2, JPEG quality 45, and the rest) is encoded from the cropped output and written into the saved file. A target that is still pending is encoded at save time instead of being skipped. Failures are logged and that image is left unchanged so the rest of the save can finish.
 
 - **Feature:** The run log stays open through repeated saves of the same document. It ends only when the app closes or a different file is opened. Settings has an option to ask "Delete the run log?" at that point. Every save is logged in full: each image's page and xref, the filter, bit depth, and size before and after, the target used, encode time, skips, errors, and the final file size.

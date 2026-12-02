@@ -538,8 +538,11 @@ class AbstractViewerItem(QGraphicsItem):
             xref = int(xref)
         except (TypeError, ValueError):
             return False
+        self._preview_refusal = None
         expected = (getattr(self, "_preview_tokens", None) or {}).get(xref)
         if expected is not None and token != expected:
+            # A newer pick for this image superseded this one.
+            self._preview_refusal = "superseded"
             return False
         if not hasattr(self, "_ready_streams"):
             self._ready_streams = {}
@@ -548,6 +551,15 @@ class AbstractViewerItem(QGraphicsItem):
         applied = self._apply_ready_streams()
         if rendered and rendered.get("rgb") is not None:
             self._store_rendered_page(rendered)
+        if not applied:
+            plan = getattr(self, "_preview_plan", None) or []
+            if not any(int(it.get("xref") or 0) == xref and str(it.get("target")) == str(target)
+                       for it in plan):
+                # The page changed (e.g. during trimming) after the job started.
+                # The stream is kept in _ready_streams and is drawn when shown.
+                self._preview_refusal = "not-on-page"
+            else:
+                self._preview_refusal = "not-applied"
         if applied:
             self._preview_cache[(xref, str(target), int(rotation or 0))] = True
             if self._busy_token is not None and token == self._busy_token and xref == self._busy_xref:
