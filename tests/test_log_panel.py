@@ -209,3 +209,71 @@ def test_log_panel_settings_and_layout(qapp):
         assert widget.maximumWidth() >= 4000, widget.objectName()
     w.close()
     qapp.processEvents()
+
+def _settle(qapp):
+    qapp.processEvents()
+    qapp.processEvents()
+
+
+def test_log_panel_starts_and_reshows_scrolled_to_end(qapp):
+    from krop.mainwindow import MainWindow
+
+    assert os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+    _style(qapp)
+    w = MainWindow()
+    w.resize(640, 480)
+    w.actionLog.setChecked(True)
+    w.show()
+    _settle(qapp)
+    panel = w.logPanel
+    panel.editLog.resize(400, 80)
+    _settle(qapp)
+    for i in range(80):
+        panel._on_log_line("start %03d filler filler filler\n" % i)
+    _flush(panel, qapp)
+    _settle(qapp)
+    if panel.editLog.verticalScrollBar().maximum() <= 0:
+        w.close()
+        qapp.processEvents()
+        pytest.skip("offscreen log view did not become scrollable")
+    assert panel.at_bottom()
+    assert panel.is_following()
+
+    # Hide, append lines while hidden, then show: jump to the newest and follow.
+    w.actionLog.setChecked(False)
+    _settle(qapp)
+    assert not panel.isVisible()
+    for i in range(40):
+        panel._on_log_line("later %03d filler filler filler\n" % i)
+    _flush(panel, qapp)
+    w.actionLog.setChecked(True)
+    _settle(qapp)
+    assert panel.isVisible()
+    assert panel.at_bottom()
+    assert panel.is_following()
+    assert "later 039" in panel.visible_text()
+
+    # Scrolling up pauses follow; a filter change jumps back to the end.
+    bar = panel.editLog.verticalScrollBar()
+    bar.setValue(0)
+    _settle(qapp)
+    assert not panel.at_bottom()
+    assert not panel.is_following()
+    panel.editFilter.setText("later")
+    _settle(qapp)
+    assert panel.at_bottom()
+    assert panel.is_following()
+    assert "later 039" in panel.visible_text()
+    assert "start 000" not in panel.visible_text()
+
+    # Scrolling up again, then Clear view, resumes follow.
+    bar = panel.editLog.verticalScrollBar()
+    if bar.maximum() > 0:
+        bar.setValue(0)
+        _settle(qapp)
+    panel.btnClear.click()
+    _settle(qapp)
+    assert panel.visible_text() == ""
+    assert panel.is_following()
+    w.close()
+    qapp.processEvents()

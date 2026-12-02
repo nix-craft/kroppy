@@ -137,8 +137,11 @@ class LogPanel(QDockWidget):
         self.editLog.verticalScrollBar().valueChanged.connect(self._on_scroll)
         self.destroyed.connect(self._detach)
 
+        self.visibilityChanged.connect(self._on_visibility)
         self._attach()
         self._seed()
+        # The scrollbar often has no range until the dock is actually shown.
+        QTimer.singleShot(0, self.scroll_to_newest)
 
     def _attach(self):
         from krop.activitylog import add_log_listener
@@ -183,9 +186,26 @@ class LogPanel(QDockWidget):
     def is_following(self):
         return bool(self._follow)
 
+    def showEvent(self, event):
+        QDockWidget.showEvent(self, event)
+        self.scroll_to_newest()
+
+    def _on_visibility(self, visible):
+        if visible:
+            self.scroll_to_newest()
+
+    def scroll_to_newest(self):
+        """Jump to the newest line and resume follow mode."""
+        self._follow = True
+        self._scroll_to_end()
+        # Layout may still be settling (first show, or a dock just un-hidden).
+        QTimer.singleShot(0, self._scroll_to_end)
+
     def _on_filter_changed(self, text):
         self._filter = (text or "").casefold()
+        self._follow = True
         self._rebuild()
+        self.scroll_to_newest()
 
     def _visible(self, line):
         if not self._filter:
@@ -194,13 +214,24 @@ class LogPanel(QDockWidget):
 
     def _rebuild(self):
         shown = [line for line in self._lines if self._visible(line)]
-        self.editLog.setPlainText("\n".join(shown))
+        bar = self.editLog.verticalScrollBar()
+        bar.blockSignals(True)
+        try:
+            self.editLog.setPlainText("\n".join(shown))
+            if self._follow:
+                bar.setValue(bar.maximum())
+        finally:
+            bar.blockSignals(False)
         if self._follow:
             self._scroll_to_end()
 
     def _scroll_to_end(self):
         bar = self.editLog.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        bar.blockSignals(True)
+        try:
+            bar.setValue(bar.maximum())
+        finally:
+            bar.blockSignals(False)
         self._follow = True
 
     def _flush(self):
@@ -234,7 +265,12 @@ class LogPanel(QDockWidget):
         with self._pending_lock:
             self._pending.clear()
         self._lines.clear()
-        self.editLog.clear()
+        bar = self.editLog.verticalScrollBar()
+        bar.blockSignals(True)
+        try:
+            self.editLog.clear()
+        finally:
+            bar.blockSignals(False)
         self._follow = True
 
     def copy_view(self):

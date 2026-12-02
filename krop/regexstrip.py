@@ -2,12 +2,14 @@
 """Find and redact text that matches a regex, for the Text group.
 
 SYNC NOTE: page_lines, union, and find_page_hits are copies of the same
-functions in desky-scan-tools/pdf-regex-strip.py, and redact_file repeats
+functions in desky-scan-tools/pdf-regex-strip.py, and redact_doc repeats
 that script's strip step (whole line or match only, add_redact_annot then
-apply_redactions with images left alone and line art untouched). Any change
-to the matching or redaction logic here MUST also be made in the standalone
-script, and the other way round. Only the command line, OCR, metadata, and
-"other places" scan are left out.
+apply_redactions with images left alone and line art untouched).
+redact_file calls redact_doc, then saves. Any change to the matching or
+redaction logic here MUST also be made in the standalone script, and the
+other way round. Only the command line, OCR, metadata, and "other places"
+scan are left out. kroppy-only: redact_doc (in-memory, no save) and the
+optional pages= argument.
 """
 import os
 import re
@@ -98,36 +100,53 @@ def find_matches(path, pattern, ignore_case=False, whole_line=True, doc=None):
     return {"count": count, "pages": pages, "ms": (time.perf_counter() - t0) * 1000.0}
 
 
-def redact_file(path, pattern, ignore_case=False, whole_line=True):
+def redact_doc(doc, pattern, ignore_case=False, whole_line=True, pages=None):
+    """Truly redact matches in an open pymupdf document, in memory.
+
+    Same strip step as pdf-regex-strip.py: no fill box, images left alone,
+    line art untouched. Does not save or change any file. ``pages`` is an
+    optional set of 0-based page indices; None means every page.
+    """
+    t0 = time.perf_counter()
+    rx = compile_pattern(pattern, ignore_case)
+    nred = 0
+    npages = 0
+    wanted = None if pages is None else set(pages)
+    for p in range(doc.page_count):
+        if wanted is not None and p not in wanted:
+            continue
+        page = doc[p]
+        hits = find_page_hits(page, rx, False)
+        if not hits:
+            continue
+        npages += 1
+        for h in hits:
+            for r in (h["lines"] if whole_line else h["rects"]):
+                if r.is_empty:
+                    continue
+                page.add_redact_annot(r, fill=False)
+                nred += 1
+        page.apply_redactions(
+            images=pymupdf.PDF_REDACT_IMAGE_NONE,
+            graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    return {"areas": nred, "pages": npages, "ms": (time.perf_counter() - t0) * 1000.0}
+
+
+def redact_file(path, pattern, ignore_case=False, whole_line=True, pages=None):
     """Truly redact matches in the PDF at path, in place via a temp file.
 
     ``path`` is a file kroppy just wrote, never the source. Same strip step
     as pdf-regex-strip.py: no fill box, images left alone, line art untouched.
     """
     t0 = time.perf_counter()
-    rx = compile_pattern(pattern, ignore_case)
     doc = pymupdf.open(path)
-    nred = 0
-    npages = 0
     try:
-        for p in range(doc.page_count):
-            page = doc[p]
-            hits = find_page_hits(page, rx, False)
-            if not hits:
-                continue
-            npages += 1
-            for h in hits:
-                for r in (h["lines"] if whole_line else h["rects"]):
-                    if r.is_empty:
-                        continue
-                    page.add_redact_annot(r, fill=False)
-                    nred += 1
-            page.apply_redactions(
-                images=pymupdf.PDF_REDACT_IMAGE_NONE,
-                graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+        res = redact_doc(doc, pattern, ignore_case=ignore_case,
+                         whole_line=whole_line, pages=pages)
         tmp = path + ".pdfrx-tmp"
         doc.save(tmp, garbage=3, deflate=True)
     finally:
         doc.close()
     os.replace(tmp, path)
-    return {"areas": nred, "pages": npages, "ms": (time.perf_counter() - t0) * 1000.0}
+    res["ms"] = (time.perf_counter() - t0) * 1000.0
+    return res

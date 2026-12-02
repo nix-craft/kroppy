@@ -171,7 +171,7 @@ def test_text_group_buttons_hint_and_find_flow(qapp, tmp_path):
     qapp.processEvents()
 
 
-def test_delete_queues_and_applies_at_save_without_touching_source(qapp, tmp_path):
+def test_delete_applies_in_preview_and_at_save_without_touching_source(qapp, tmp_path):
     from krop.mainwindow import MainWindow
     from krop.regexstrip import find_matches
     from krop.textgroups import apply_at_save
@@ -179,23 +179,44 @@ def test_delete_queues_and_applies_at_save_without_touching_source(qapp, tmp_pat
     w = MainWindow()
     _show_advanced(w, qapp)
     src = _text_pdf(tmp_path)
+    before = open(src, "rb").read()
     w.openFile(src, False)
     w.editRegex.setText("SECRET")
     w.btnRegexFind.click()
+    qapp.processEvents()
+    assert w.viewer.textMatchCount() == 3
     w.btnRegexDelete.click()
     qapp.processEvents()
     assert not w.btnRegexDelete.isEnabled()
-    assert "Delete queued" in w.textRegexResults.toPlainText()
-    before = open(src, "rb").read()
+    results = w.textRegexResults.toPlainText()
+    assert "Deleted 3 matches on 2 pages" in results
+    assert w._text_delete_pending is None
+    assert w._text_selection is None
+    assert w._text_regex_applied
+    assert w.viewer.textMatchCount() == 0
+    # Preview document is redacted; the source file is not.
+    doc = w.viewer._pdfdoc
+    assert find_matches(src, "SECRET", doc=doc)["count"] == 0
+    assert open(src, "rb").read() == before
+    # Find after delete reports 0 for those matches.
+    w.btnRegexFind.click()
+    qapp.processEvents()
+    assert "0 matches on 0 pages" in w.textRegexResults.toPlainText()
+    # Changing the regex does not restore the deleted text.
+    w.editRegex.setText("SECRE")
+    qapp.processEvents()
+    assert find_matches(src, "SECRET", doc=w.viewer._pdfdoc)["count"] == 0
+    # Save writes the already-redacted pages once; a second pass finds nothing.
+    w.editRegex.setText("SECRET")
     out = str(tmp_path / "saved.pdf")
     shutil.copyfile(src, out)
     apply_at_save(w, out)
     assert find_matches(out, "SECRET")["count"] == 0
     assert open(src, "rb").read() == before
     assert "Saved with 3 area(s)" in w.textRegexResults.toPlainText()
-    # Changing the regex cancels a queued delete.
-    w.editRegex.setText("SECRE")
-    assert w._text_delete_pending is None
+    apply_at_save(w, out)
+    assert find_matches(out, "SECRET")["count"] == 0
+    assert "Saved with 0 area(s)" in w.textRegexResults.toPlainText()
     w.close()
     qapp.processEvents()
 

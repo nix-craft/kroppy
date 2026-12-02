@@ -394,6 +394,8 @@ class AbstractViewerItem(QGraphicsItem):
         self._preview_zoom = 1.0
         self._toblack_patches = []
         self._toblack_patched = {}
+        self._text_redact_ops = []
+        self._text_redacted = {}
 
     def boundingRect(self):
         return self.brect
@@ -790,6 +792,7 @@ class AbstractViewerItem(QGraphicsItem):
         working = live_copy(path)
         self._working = working
         working.rebuild(choices, blobs)
+        self._ensure_text_redactions(working.doc)
         self._ensure_toblack_patches(working.doc)
         self._preview_doc = working.doc
         self._preview_choices = tuple(sorted(choices.items()))
@@ -968,6 +971,33 @@ class AbstractViewerItem(QGraphicsItem):
     def mouseReleaseEvent(self, event):
         self.selections.mouseReleaseEvent(event)
 
+    def _ensure_text_redactions(self, doc):
+        """Replay recorded regex redactions onto a pymupdf doc once.
+
+        live_copy rebuilds from the source file, so already-deleted text
+        has to be applied again. If the text is already gone, redact_doc
+        finds nothing and this is a no-op.
+        """
+        ops = getattr(self, "_text_redact_ops", None)
+        if not ops or doc is None:
+            return
+        seen = getattr(self, "_text_redacted", None)
+        if seen is None:
+            seen = {}
+            self._text_redacted = seen
+        sig = tuple(
+            (op.get("pattern"), op.get("ignore_case"), op.get("whole_line"),
+             tuple(op.get("pages") or []))
+            for op in ops)
+        if seen.get(id(doc)) == sig:
+            return
+        from krop.regexstrip import redact_doc
+        for op in ops:
+            pages = op.get("pages") or None
+            redact_doc(doc, op["pattern"], ignore_case=op["ignore_case"],
+                       whole_line=op["whole_line"], pages=pages)
+        seen[id(doc)] = sig
+
     def _ensure_toblack_patches(self, doc):
         """Apply recorded flatten-to-black stream patches to a pymupdf doc once."""
         patches = getattr(self, "_toblack_patches", None)
@@ -1080,6 +1110,7 @@ class MuPDFViewerItem(AbstractViewerItem):
         doc = self._pdfdoc
         if getattr(self, "_preview_doc", None) is not None and getattr(self, "_preview_wanted", None):
             doc = self._preview_doc
+        self._ensure_text_redactions(doc)
         self._ensure_toblack_patches(doc)
         page = doc[idx]
         pix = page.get_pixmap(alpha=False, dpi=VIEW_DPI) # default dpi is 72

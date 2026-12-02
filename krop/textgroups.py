@@ -51,8 +51,8 @@ def setup_text_groups(win):
     group.setObjectName("groupText")
     group.setToolTip(_tr(win,
         "Find text that matches a regular expression, outline each match in red, "
-        "and then act on it. Find only selects: nothing is changed until you press "
-        "an action button and then Save. The source file is never changed."))
+        "and then act on it. Find only selects; Delete matches removes the text "
+        "in the preview right away, and Save writes it. The source file is never changed."))
     form = QFormLayout(group)
     form.setFieldGrowthPolicy(grow)
     win._text_tip_widgets = [group]
@@ -88,9 +88,9 @@ def setup_text_groups(win):
         "and on how many pages, and outline each one in red on the page. "
         "The outlines are only a preview and are never saved.")
     delete_tip = _tr(win,
-        "Remove the selected text for real (not just hide it) from the file you "
-        "Save, as pdf-regex-strip does. Images and line art are left alone. "
-        "The source file is never changed. Change or clear the regex to cancel.")
+        "Remove the selected text for real (not just hide it) from the preview "
+        "now, as pdf-regex-strip does, and from the file you Save. Images and "
+        "line art are left alone. The source file is never changed.")
     win.btnRegexFind = QPushButton(_tr(win, "Find"), group)
     win.btnRegexFind.setObjectName("textFind")
     win.btnRegexFind.setToolTip(find_tip)
@@ -139,6 +139,7 @@ def setup_text_groups(win):
     }]
     win._text_selection = None   # {"pattern", "ignore_case", "whole_line", "count", "pages"}
     win._text_delete_pending = None
+    win._text_regex_applied = []  # redactions already applied to the preview
 
     win.editRegex.textChanged.connect(lambda *_a: clear_selection(win, "regex changed"))
     win.checkRegexMatchOnly.toggled.connect(lambda *_a: clear_selection(win, "mode changed"))
@@ -334,6 +335,11 @@ def text_on_file_changed(win):
     """A new file was opened: the old selection no longer applies."""
     if getattr(win, "_text_actions", None) is None:
         return
+    win._text_regex_applied = []
+    viewer = getattr(win, "viewer", None)
+    if viewer is not None:
+        viewer._text_redact_ops = []
+        viewer._text_redacted = {}
     clear_selection(win, "file changed")
     reset_toblack_state(win, inspect=True)
 
@@ -348,7 +354,9 @@ def run_find(win):
     ignore = win.checkRegexIgnoreCase.isChecked()
     t0 = time.perf_counter()
     try:
-        res = find_matches(win.fileName, pattern, ignore_case=ignore, whole_line=whole)
+        doc = getattr(win.viewer, "_pdfdoc", None)
+        res = find_matches(win.fileName, pattern, ignore_case=ignore,
+                           whole_line=whole, doc=doc)
     except Exception as err:
         win.textRegexResults.setPlainText("Find failed: %s" % err)
         log("REGEX", "find failed pattern=%r: %r" % (pattern, err))
@@ -384,19 +392,66 @@ def run_action(win, action_id):
 
 
 def run_delete(win):
-    """Queue a real redaction of the selection; it is applied at Save."""
+    """Redact the selection in the in-memory document the preview shows, now."""
     sel = win._text_selection
     if not sel or not sel.get("count"):
         return
-    win._text_delete_pending = dict(sel)
-    n = sel["count"]
-    pages = len(sel["pages"])
-    win.textRegexResults.appendPlainText(
-        "Delete queued: %d %s on %d %s will be removed when you Save. "
-        "Change or clear the regex to cancel." % (
-            n, "match" if n == 1 else "matches", pages, "page" if pages == 1 else "pages"))
-    log("REGEX", "delete queued pattern=%r mode=%s matches=%d pages=%d" % (
-        sel["pattern"], _mode_label(sel["whole_line"]), n, pages))
+    viewer = getattr(win, "viewer", None)
+    doc = getattr(viewer, "_pdfdoc", None) if viewer is not None else None
+    if doc is None:
+        return
+    from krop.regexstrip import redact_doc
+    t0 = time.perf_counter()
+    page_idxs = list(sel.get("pages") or [])
+    try:
+        res = redact_doc(doc, sel["pattern"], ignore_case=sel["ignore_case"],
+                         whole_line=sel["whole_line"], pages=page_idxs or None)
+        preview = getattr(viewer, "_preview_doc", None)
+        if preview is not None:
+            redact_doc(preview, sel["pattern"], ignore_case=sel["ignore_case"],
+                       whole_line=sel["whole_line"], pages=page_idxs or None)
+    except Exception as err:
+        import traceback
+        log("ERROR", "REGEX delete failed: %s" % traceback.format_exc().rstrip())
+        win.textRegexResults.appendPlainText("Delete failed: %s" % err)
+        win.showWarning(win.tr("Text was not removed"),
+                        win.tr("The matching text could not be removed: %s") % err)
+        return
+    op = {
+        "pattern": sel["pattern"], "ignore_case": sel["ignore_case"],
+        "whole_line": sel["whole_line"], "pages": list(page_idxs),
+        "count": int(res.get("areas") or sel["count"]),
+    }
+    applied = list(getattr(win, "_text_regex_applied", None) or [])
+    applied.append(op)
+    win._text_regex_applied = applied
+    viewer._text_redact_ops = applied
+    win._text_delete_pending = None
+    win._text_selection = None
+    try:
+        viewer.clearTextMatches()
+        if viewer._images:
+            if page_idxs:
+                for idx in page_idxs:
+                    if 0 <= idx < len(viewer._images):
+                        viewer._images[idx] = None
+            else:
+                viewer._images = [None for _ in viewer._images]
+        viewer.setCurrentPageIndex(viewer.currentPageIndex)
+        viewer.update()
+        if hasattr(win, "_updatePreview"):
+            win._updatePreview()
+    except Exception:
+        pass
+    n = int(res.get("areas") or 0)
+    pages = int(res.get("pages") or 0)
+    wall = (time.perf_counter() - t0) * 1000.0
+    win.textRegexResults.setPlainText(
+        "Deleted %d %s on %d %s" % (
+            n, "match" if n == 1 else "matches",
+            pages, "page" if pages == 1 else "pages"))
+    log("REGEX", "delete scope=selection pages=%d count=%d wall=%.0fms" % (
+        pages, n, wall))
     sync_text_actions(win)
 
 
@@ -630,24 +685,41 @@ def run_toblack_action(win, scope):
 
 
 def apply_at_save(win, output_path, source_pages=None):
-    """Apply a queued delete and any flatten-to-black already applied in the preview.
+    """Apply already-previewed text redaction and flatten-to-black to the saved file.
 
     output_path is the file kroppy wrote, never the source. Flatten is applied
     only to the pages the user flattened, mapped onto the pages that were saved.
     Failures are logged and shown; the saved file is left as it was before that step.
     """
+    ops = list(getattr(win, "_text_regex_applied", None) or [])
     pending = getattr(win, "_text_delete_pending", None)
-    if pending:
+    # Immediate delete stores applied ops and clears pending. A leftover
+    # queued delete is applied only if it was not already applied.
+    if pending and not ops:
+        ops.append(dict(pending))
+    if ops:
         try:
             from krop.regexstrip import redact_file
-            res = redact_file(output_path, pending["pattern"],
-                              ignore_case=pending["ignore_case"],
-                              whole_line=pending["whole_line"])
-            log("REGEX", "delete pattern=%r mode=%s areas=%d pages=%d time=%.0fms" % (
-                pending["pattern"], _mode_label(pending["whole_line"]),
-                res["areas"], res["pages"], res["ms"]))
+            total_areas = 0
+            total_pages = 0
+            for op in ops:
+                pages = op.get("pages") or None
+                if source_pages is not None and pages:
+                    out_pages = []
+                    for out_i, src_i in enumerate(source_pages):
+                        if src_i in pages:
+                            out_pages.append(out_i)
+                    pages = out_pages
+                res = redact_file(output_path, op["pattern"],
+                                  ignore_case=op["ignore_case"],
+                                  whole_line=op["whole_line"], pages=pages)
+                total_areas += int(res["areas"])
+                total_pages += int(res["pages"])
+                log("REGEX", "delete save pattern=%r mode=%s areas=%d pages=%d time=%.0fms" % (
+                    op["pattern"], _mode_label(op["whole_line"]),
+                    res["areas"], res["pages"], res["ms"]))
             win.textRegexResults.appendPlainText(
-                "Saved with %d area(s) removed on %d page(s)." % (res["areas"], res["pages"]))
+                "Saved with %d area(s) removed on %d page(s)." % (total_areas, total_pages))
         except Exception as err:
             import traceback
             log("ERROR", "REGEX delete failed: %s" % traceback.format_exc().rstrip())
