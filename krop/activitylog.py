@@ -17,7 +17,7 @@ Every line is flushed so the file can be followed with `tail -f`:
   WARN     text shown to the user
   ERROR    exceptions with traceback
 """
-import functools, os, sys, time, traceback
+import functools, os, sys, threading, time, traceback
 
 from krop.qt import *
 
@@ -37,6 +37,8 @@ _level = "info"      # info | verbose
 _cli_level = None
 _prompt_delete = False
 _CENTRAL_DAYS = 30
+_listeners = []
+_listener_lock = threading.Lock()
 
 
 def user_log_dir():
@@ -69,6 +71,42 @@ def tail(n=50):
     if not lines:
         lines = list(_buf)
     return [line.rstrip("\n") for line in lines[-count:]]
+
+
+def log_path():
+    """Path of the current run log file, or None if logging is off or not yet opened."""
+    return _path
+
+
+def add_log_listener(callback):
+    """Call callback(line) for each log line, possibly off the UI thread.
+
+    The callback must return quickly and must not touch widgets. A line is
+    the same text written to the file, including the trailing newline.
+    """
+    if callback is None:
+        return
+    with _listener_lock:
+        if callback not in _listeners:
+            _listeners.append(callback)
+
+
+def remove_log_listener(callback):
+    with _listener_lock:
+        try:
+            _listeners.remove(callback)
+        except ValueError:
+            pass
+
+
+def _notify_listeners(line):
+    with _listener_lock:
+        listeners = list(_listeners)
+    for callback in listeners:
+        try:
+            callback(line)
+        except Exception:
+            pass
 
 
 def normalize_level(value, default="info"):
@@ -126,9 +164,11 @@ def log(kind, msg):
     line = "%s %-6s %s\n" % (t, kind, msg)
     if _f is None:
         _buf.append(line)
+        _notify_listeners(line)
         return
     _f.write(line)
     _f.flush()
+    _notify_listeners(line)
 
 
 def _try_open(path):

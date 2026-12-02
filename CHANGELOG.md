@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Feature:** A Log panel, toggled from the View menu (Ctrl+Shift+L), shows the run log as it is written. The view follows new lines while you are at the bottom, and pauses if you scroll up until you return to the bottom. A filter, a Clear view button (which does not delete the log file), and Copy are included. The last 5,000 lines are kept. Whether the panel is open is saved with the other window settings.
+
 - **Fix:** Cleanup no longer runs automatically when you set an image to 1-bit (JBIG2 or CCITT) or when you Save. Setting a 1-bit target only converts the image. Cleanup runs only from the Clean up this page and Clean up all pages buttons. A cleaned result is kept for the preview and for Save until you change that image's target, which drops it and notes this in the results area. The 1-bit encode cache no longer includes cleanup settings, so changing a target or a cleanup number is not slowed by a hidden cleanup pass.
 
 - **Feature:** Flatten vector colors to black is now two action buttons, Flatten this page and Flatten all pages, with a Keep white option. Either button applies the change now, shows it in the preview, and keeps it so Save writes it. A results area lists per-page operator counts and a total. A button is greyed out, with a hint, when the page or document has no colored vector fills or strokes, or while a run is in progress. The source file is never changed. Logs a TOBLACK action line.

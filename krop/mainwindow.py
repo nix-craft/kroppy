@@ -183,6 +183,13 @@ class MainWindow(QMainWindow):
         except AttributeError:
             dock_right = Qt.RightDockWidgetArea
         self.addDockWidget(dock_right, self.analysisPanel)
+        from krop.logpanel import LogPanel
+        self.logPanel = LogPanel(self)
+        try:
+            dock_bottom = Qt.DockWidgetArea.BottomDockWidgetArea
+        except AttributeError:
+            dock_bottom = Qt.BottomDockWidgetArea
+        self.addDockWidget(dock_bottom, self.logPanel)
         view_menu = self.menuBar().addMenu(self.tr("&View"))
         self.actionAnalysis = QAction(self.tr("Analysis"), self)
         self.actionAnalysis.setCheckable(True)
@@ -190,7 +197,21 @@ class MainWindow(QMainWindow):
         self.actionAnalysis.toggled.connect(self.analysisPanel.setVisible)
         self.analysisPanel.visibilityChanged.connect(self.actionAnalysis.setChecked)
         view_menu.addAction(self.actionAnalysis)
+        self.actionLog = QAction(self.tr("Log"), self)
+        self.actionLog.setObjectName("actionLog")
+        self.actionLog.setCheckable(True)
+        self.actionLog.setChecked(False)
+        self.actionLog.setShortcut(self.tr("Ctrl+Shift+L"))
+        self.actionLog.setToolTip(self.tr(
+            "Show or hide the run log panel. New lines appear as they are written. "
+            "Shortcut: Ctrl+Shift+L."))
+        self.actionLog.setStatusTip(self.actionLog.toolTip())
+        self.actionLog.toggled.connect(self.logPanel.setVisible)
+        self.logPanel.visibilityChanged.connect(self.actionLog.setChecked)
+        view_menu.addAction(self.actionLog)
+        self.addAction(self.actionLog)
         self.analysisPanel.hide()
+        self.logPanel.hide()
 
         # these options are awkwardly named and possibly confusing, so they are
         # not shown by default
@@ -443,6 +464,8 @@ class MainWindow(QMainWindow):
         self.ui.actionFitInView.setChecked(settings.value("Window/FitInView", "") == "true")
         if settings.value("Window/Analysis", "") == "true":
             self.actionAnalysis.setChecked(True)
+        if settings.value("Window/Log", "") == "true":
+            self.actionLog.setChecked(True)
 
         self.ui.checkTrimUseAllPages.setChecked(settings.value("Trim/UseAllPages", "") == "true")
         self.ui.editPadding.setText(
@@ -468,6 +491,8 @@ class MainWindow(QMainWindow):
                 self.ui.actionFitInView.isChecked() else "false")
         settings.setValue("Window/Analysis", "true" if
                 self.analysisPanel.isVisible() else "false")
+        settings.setValue("Window/Log", "true" if
+                self.logPanel.isVisible() else "false")
 
         settings.setValue("Trim/UseAllPages", "true" if
                 self.ui.checkTrimUseAllPages.isChecked() else "false")
