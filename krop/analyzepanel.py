@@ -434,7 +434,7 @@ class AnalysisPanel(QDockWidget):
         from krop.scheduler import Scheduler
         from krop.workpool import default_worker_count
         self._worker_count = default_worker_count()
-        self._scheduler = Scheduler(workers=self._worker_count)
+        self._scheduler = Scheduler(workers=self._worker_count, lazy=True)
         self._wake = threading.Event()
         self._work_stop = threading.Event()
         self._workers = []
@@ -552,7 +552,37 @@ class AnalysisPanel(QDockWidget):
         self.backgroundBox.setToolTip("Other pages are scanned only while you are idle, nearest page first. The page on screen always comes first.")
         self.backgroundBox.toggled.connect(self._toggle_background)
         layout.addWidget(self.backgroundBox)
+        self.analyzeAllButton = QPushButton("Analyze all")
+        self.analyzeAllButton.setObjectName("analyzeAll")
+        self.analyzeAllButton.setToolTip(
+            "Opening a file runs only the quick first pass on each page; its target "
+            "is an estimate. The page on screen is measured in full. Analyze all "
+            "measures every page now, using all workers.")
+        self.analyzeAllButton.clicked.connect(self.analyze_all)
+        layout.addWidget(self.analyzeAllButton)
         self.setWidget(body)
+
+    def analyze_all(self, *_args):
+        """Full scan and measurement of every page (lazy mode otherwise skips them)."""
+        try:
+            if getattr(self, "_scheduler", None) is None:
+                return
+            if self._scheduler.analyze_all:
+                return
+            self._scheduler.set_analyze_all(True)
+            try:
+                from krop.activitylog import log
+                log("ANALYZE", "analyze all requested: full scan and measurement of every page")
+            except Exception:
+                pass
+            if getattr(self, "_wake", None) is not None:
+                self._wake.set()
+            if self._path:
+                self._submit_available()
+            self._refresh_progress()
+        except Exception as err:
+            import traceback
+            self._log_p0("analyze all failed: %r" % (err,), err)
 
     def _toggle_background(self, enabled):
         self._scheduler.set_background(bool(enabled))
@@ -2023,6 +2053,9 @@ class AnalysisPanel(QDockWidget):
         return getattr(self, "_document_target", "recommended") or "recommended"
 
     def apply_document_target(self, target_id):
+        # A target for all images needs every page measured.
+        if str(target_id) != "recommended":
+            self.analyze_all()
         """Queue a document-wide target. Encoding stays on the scheduler."""
         from krop.imagetarget import document_target_label
         tid = str(target_id or "recommended")

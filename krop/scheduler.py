@@ -20,9 +20,14 @@ def _now():
 
 
 class Scheduler(object):
-    def __init__(self, idle_delay=1.5, background=True, workers=1):
+    def __init__(self, idle_delay=1.5, background=True, workers=1, lazy=False):
         self.idle_delay = float(idle_delay)
         self.background = bool(background)
+        # Lazy: other pages get only the quick first pass (no idle wait);
+        # full scans and measurements run only for the page on screen,
+        # until analyze_all is turned on.
+        self.lazy = bool(lazy)
+        self.analyze_all = False
         # At most workers-1 slots may sit on other pages, so one slot can
         # take a P0 job. With a single worker that slot does P3 only when
         # nothing more urgent exists.
@@ -53,6 +58,7 @@ class Scheduler(object):
             self.scanned.clear()
             self.queued_pages.clear()
             self.prefer_full = set()
+            self.analyze_all = False
             self.in_flight = set()
             self.urgent = None
             self.idle_at = _now()
@@ -89,6 +95,13 @@ class Scheduler(object):
             else:
                 self.urgent = (int(xref), str(target))
             self.idle_at = _now()
+
+    def set_analyze_all(self, enabled):
+        with self._lock:
+            self.analyze_all = bool(enabled)
+
+    def _eager_cheap_only(self):
+        return self.lazy and not self.analyze_all
 
     def set_background(self, enabled):
         with self._lock:
@@ -151,9 +164,13 @@ class Scheduler(object):
                     return None
                 return P2
             return P1
-        if not self.background:
+        if self._eager_cheap_only():
+            if kind == "page" and (job.get("cheap") or (page is not None and int(page) in self.prefer_full)):
+                return P3
             return None
-        if now - self.idle_at < self.idle_delay:
+        if not (self.background or self.analyze_all):
+            return None
+        if now - self.idle_at < self.idle_delay and not self.analyze_all:
             return None
         return P3
 
@@ -226,7 +243,9 @@ class Scheduler(object):
             return None
         if self._other_page_slots_unlocked(now) <= 0:
             return None
-        if not self.background or now - self.idle_at < self.idle_delay:
+        eager = self._eager_cheap_only()
+        if not eager and not self.analyze_all and (
+                not self.background or now - self.idle_at < self.idle_delay):
             return None
         for index in page_visit_order(self.page_count, focus):
             if index == focus:
@@ -235,6 +254,8 @@ class Scheduler(object):
                 continue
             if index not in self.scanned:
                 return (index, "cheap")
+        if eager:
+            return None
         for index in page_visit_order(self.page_count, focus):
             if index == focus:
                 continue
