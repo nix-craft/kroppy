@@ -176,6 +176,17 @@ def main():
 
     args = parser.parse_args()
 
+    # `--control FILE.pdf` would otherwise take the PDF as the socket path.
+    # An existing path that is not a socket is the document, never the socket.
+    _ctl = getattr(args, 'control', None)
+    if _ctl not in (None, 'default'):
+        import os as _os, stat as _stat
+        _cp = _os.path.abspath(_os.path.expanduser(_ctl))
+        if _os.path.lexists(_cp) and not _stat.S_ISSOCK(_os.lstat(_cp).st_mode):
+            if args.file is None:
+                args.file = _ctl
+            args.control = 'default'
+
     if args.analyze_only or args.analyze_json:
         if not args.file:
             parser.error("a PDF file is required")

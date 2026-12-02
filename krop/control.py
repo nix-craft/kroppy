@@ -7,6 +7,7 @@ Requests are one JSON object per line and are handled on the GUI thread.
 """
 import json
 import os
+import stat
 import re
 import sys
 import tempfile
@@ -212,7 +213,11 @@ class ControlServer(object):
         parent = os.path.dirname(self.path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        if os.path.exists(self.path):
+        if os.path.lexists(self.path):
+            # Only ever replace a stale socket, never a real file.
+            if not stat.S_ISSOCK(os.lstat(self.path).st_mode):
+                raise ControlError(
+                    "refusing to replace a file that is not a socket: %s" % self.path)
             try:
                 os.remove(self.path)
             except OSError:
