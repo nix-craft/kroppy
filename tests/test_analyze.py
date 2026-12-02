@@ -1584,21 +1584,40 @@ def test_document_target_applies_and_falls_back(window, tmp_path, qapp):
         qapp.processEvents()
         color_im = panel._find_image(color_im["xref"])
         bw_im = panel._find_image(bw_im["xref"])
-        if (color_im.get("chosen_target") == color_rec
+        if (color_im.get("chosen_target") in ("1bpp", "jbig2")
                 and bw_im.get("chosen_target") in ("1bpp", "jbig2")):
             break
         time.sleep(0.05)
     color_im = panel._find_image(color_im["xref"])
     bw_im = panel._find_image(bw_im["xref"])
-    assert color_im["chosen_target"] == color_rec
+    # An explicit Target for all is applied even when over the error limit.
+    assert color_im["chosen_target"] in ("1bpp", "jbig2")
     assert bw_im["chosen_target"] in ("1bpp", "jbig2")
-    assert result["fallback"] >= 1
-    assert "recommended" in (panel._bulk_status or "").lower() or result["fallback"] >= 1
+    over = next(c for c in color_im["candidates"] if c["id"] == color_im["chosen_target"])
+    assert over.get("over")
+    child = panel.tree.topLevelItem(0).child(0)
+    combo = panel.target_combo(child)
+    assert combo is not None
+    assert combo.currentData() == color_im["chosen_target"]
+    assert "over" in combo.itemText(combo.currentIndex()).lower() or "mae" in combo.itemText(combo.currentIndex())
+    plan = panel.preview_plan(1)
+    assert plan and str(plan[0]["target"]) == str(color_im["chosen_target"])
+    w._updatePreview()
+    qapp.processEvents()
+    assert w.viewer.hasPreview(color_im["xref"], color_im["chosen_target"], 0) or w.viewer._same_preview_pick(
+        color_im["xref"], color_im["chosen_target"])
+    log_text = ""
+    for path in tmp_path.rglob("*.log"):
+        try:
+            log_text += path.read_text()
+        except Exception:
+            pass
+    assert "over limit" in log_text
     # Individual images can still be changed afterward.
     panel._choose(color_im["xref"], color_im.get("share_key") or "", "keep")
     qapp.processEvents()
     assert panel._find_image(color_im["xref"])["chosen_target"] == "keep"
-    # Recommended restores per-image recommendations.
+    # Recommended restores per-image recommendations (and skips the over-limit target).
     panel.apply_document_target("recommended")
     qapp.processEvents()
     assert panel._find_image(color_im["xref"])["chosen_target"] == color_rec

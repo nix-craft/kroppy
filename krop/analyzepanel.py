@@ -492,10 +492,12 @@ class AnalysisPanel(QDockWidget):
         self.documentTarget.setObjectName("analysisDocumentTarget")
         self.documentTarget.setToolTip(
             "Apply one storage target to every image in the document. "
-            "A target that is over the error limit or unavailable for an "
-            "image falls back to that image's recommended target. You can "
-            "still change individual images afterward. Recommended (per image) "
-            "picks the smallest safe target for each image.")
+            "The chosen target is applied even if it is over the error limit; "
+            "the dropdown marks that row and the log records the numbers. "
+            "A target that is unavailable for an image falls back to that "
+            "image's recommended target. You can still change individual "
+            "images afterward. Recommended (per image) picks the smallest "
+            "safe target for each image.")
         self._fill_document_target()
         self.documentTarget.currentIndexChanged.connect(self._on_document_target)
         doc_row.addWidget(self.documentTarget, 1)
@@ -1648,6 +1650,17 @@ class AnalysisPanel(QDockWidget):
         fields["over"] = over
         fields["pending"] = False
         fields["unmeasured"] = False
+        if over:
+            try:
+                from krop.activitylog import log
+                log("ANALYZE", "over limit p%s xref %s %s: mae %s p99.5 %s limit=%s%s" % (
+                    int(payload.get("page") or 0) + 1, xref, target,
+                    mae, p995, limit,
+                    "; still applied (chosen for all images)"
+                    if self.document_target() not in ("recommended", "keep", None, "")
+                    else "; not applied, falling back"))
+            except Exception:
+                pass
         if result.get("near_binary") is not None:
             fields["near_binary"] = result.get("near_binary")
         for im in matches:
@@ -1682,6 +1695,9 @@ class AnalysisPanel(QDockWidget):
         self._refresh_after_choice()
         if getattr(self, "_bulk_active", False):
             self._update_bulk_status()
+            # After each image (and when the last one finishes), show the
+            # cached preview of the page on screen if its target is set.
+            self.preview_changed.emit()
 
     def _holder(self):
         data = self._data or {}
@@ -2208,6 +2224,10 @@ class AnalysisPanel(QDockWidget):
         if cand.get("pending"):
             return tid, False, True
         if cand.get("over") or cand.get("refused"):
+            # An explicit Target for all images is still applied; the row
+            # stays marked over so the dropdown can show why.
+            if tid not in ("recommended", "keep", None, ""):
+                return tid, False, True
             return rec, True, True
         return tid, False, True
 
