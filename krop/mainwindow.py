@@ -330,6 +330,8 @@ class MainWindow(QMainWindow):
         else:
             self.ui.tabAdvanced.layout().addWidget(self.checkRecoverCrops)
         self._setup_cleanup_controls()
+        from krop.textgroups import setup_text_groups
+        setup_text_groups(self)
         # [skip-region patch] minimum white gap that counts as a break between regions
         self.spinMinGap = QSpinBox(self)
         self.spinMinGap.setRange(1, 500)
@@ -643,6 +645,11 @@ class MainWindow(QMainWindow):
             shown = recovered[0] if recovered else fileName
             self.startAnalysis(shown)
             self.viewer.load(shown)
+            try:
+                from krop.textgroups import text_on_file_changed
+                text_on_file_changed(self)
+            except Exception:
+                pass
             if not self.viewer.isEmpty():
                 # crop from the full-page copy, but name output after the original
                 self.fileName = recovered[0] if recovered else fileName
@@ -658,6 +665,11 @@ class MainWindow(QMainWindow):
                         self.tr("The PDF file couldn't be read. "
                             "Please check the file and its permissions."))
             self.setWindowFilePath(fileName if self.fileName else '')
+            try:
+                from krop.textgroups import sync_text_actions
+                sync_text_actions(self)
+            except Exception:
+                pass
             self.ui.actionKrop.setEnabled(not self.viewer.isEmpty())
             self.ui.actionTrimMarginsAll.setEnabled(not self.viewer.isEmpty())
             self.updateTrimEveryPageAction()
@@ -823,6 +835,9 @@ class MainWindow(QMainWindow):
             self._applyChosenEncodings(outputFileName, source_pages=list(pages),
                                        progress=self._saveEncodeProgress(progress),
                                        crop_rects=crop_rects)
+            self._saveStep(progress, self.tr("Text and colors..."), 95)
+            from krop.textgroups import apply_at_save
+            apply_at_save(self, outputFileName)
             self._saveStep(progress, self.tr("Done"), 100)
             from krop.activitylog import note_clean_save
             note_clean_save()

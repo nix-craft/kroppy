@@ -372,6 +372,8 @@ class AbstractViewerItem(QGraphicsItem):
         if getattr(self, "_highlight", None) is not None:
             self._highlight.set_rects([])
         self._set_outlines([])
+        self._text_matches = {}
+        self._clear_text_match_items()
         if getattr(self, "_busy", None) is not None:
             self._busy.set_rects([])
         self._busy_token = None
@@ -437,6 +439,7 @@ class AbstractViewerItem(QGraphicsItem):
         self.irect = QRectF(padding,padding,rect.width(),rect.height())
         self.scene().setSceneRect(self.brect)
         self.refreshImageHighlight()
+        self.refreshTextMatches()
 
     def showImageHighlight(self, xref):
         """Shade every placement of xref on the current page."""
@@ -484,6 +487,55 @@ class AbstractViewerItem(QGraphicsItem):
 
     def outlineItems(self):
         return [item for item in getattr(self, "_outlines", []) or [] if item.scene() is not None]
+
+    def _clear_text_match_items(self):
+        for item in list(getattr(self, "_text_items", []) or []):
+            scene = item.scene()
+            if scene is not None:
+                scene.removeItem(item)
+        self._text_items = []
+
+    def setTextMatches(self, pages):
+        """Outline regex matches in red. pages is {page_index: [(x0,y0,x1,y1)]}.
+
+        Overlay only: these items are never part of a saved file.
+        """
+        self._text_matches = {int(k): list(v) for k, v in (pages or {}).items()}
+        self.refreshTextMatches()
+
+    def clearTextMatches(self):
+        self._text_matches = {}
+        self._clear_text_match_items()
+
+    def textMatchCount(self):
+        return sum(len(v) for v in (getattr(self, "_text_matches", None) or {}).values())
+
+    def textMatchItems(self):
+        return [item for item in getattr(self, "_text_items", []) or [] if item.scene() is not None]
+
+    def refreshTextMatches(self):
+        self._clear_text_match_items()
+        matches = getattr(self, "_text_matches", None) or {}
+        rects = matches.get(int(self.currentPageIndex)) or []
+        if not rects:
+            return
+        doc = getattr(self, "_pdfdoc", None)
+        page = None
+        if doc is not None and hasattr(doc, "__getitem__"):
+            try:
+                page = doc[self.currentPageIndex]
+            except Exception:
+                page = None
+        if page is None:
+            return
+        crop = getattr(page, "cropbox", None) or page.rect
+        mapped = map_image_rects(
+            rects, getattr(page, "rotation", 0) or 0,
+            float(crop.width), float(crop.height), VIEW_DPI,
+            (self.irect.left(), self.irect.top()))
+        # Every match is drawn as a solid red frame (primary).
+        self._text_items = [
+            ImageOutlineItem(self, (r[0], r[1], r[2], r[3], True)) for r in mapped]
 
     def clearPreviews(self):
         """Show the original page again. Encoded streams stay cached."""
