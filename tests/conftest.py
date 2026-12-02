@@ -76,3 +76,18 @@ def window(qapp, tmp_path):
     yield w
     w.close()
     qapp.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def cleanup_defaults_off():
+    """Keep fill/edge cleanup off in tests unless a test turns it on.
+
+    Production defaults match pdf-fill-solid.py (fill and edges on).
+    """
+    try:
+        from krop.cleanup import CleanupSettings, set_active
+        set_active(CleanupSettings(despeckle=False, fill=False, edges=False))
+        yield
+        set_active(None)
+    except Exception:
+        yield

@@ -46,6 +46,7 @@ setup(
             'pymupdf',
             'pikepdf',
             'numpy',
+            'scipy',
             'Pillow>=8',
         ],
         entry_points = {
