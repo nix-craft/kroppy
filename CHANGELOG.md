@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Fix:** Spin boxes and combo boxes on the Basic and Advanced tabs, including Cleanup, ignore the mouse wheel unless the control has been clicked or tabbed into. An unfocused wheel scrolls the settings panel instead of changing a value.
+
 - **Fix:** The Despeckle checkbox and its size box on the Advanced Cleanup tab no longer overlap, so the first row is readable. Every Cleanup control and label has a tooltip that explains what it does, what raising or lowering a value does, the units (pixels at 600 dpi, scaled to the image), the default, and that cleanup applies only to 1-bit pages after the hard crop.
 
 - **Feature:** 1-bit pages can be cleaned after the hard crop: despeckle, fill solid holes, and straighten edges. The fill and edge steps are a port of the pdf-fill-solid command (desky-scan-tools, commit 7ff95a3); changes in either copy must be applied to the other, and the parity test must stay passing. Controls are on the Advanced tab, with the same numeric defaults as that command (despeckle is off by default). Cleanup runs only for JBIG2 and CCITT targets, is included in the preview, is cached under the current settings (a change of settings starts a new encode), and is applied to the cropped bitmap on Save. Each page logs a CLEANUP line with pixels changed and the time taken.

@@ -764,3 +764,108 @@ def _analysis_panel_layout(window):
         "visible": bool(panel.isVisible()),
         "horizontal_scroll": scrolling,
     }
+
+
+# Spin and combo boxes default to WheelFocus, so a scroll over the Advanced
+# tab can bump a value (Cleanup Passes is an easy one to hit). StrongFocus
+# plus this filter ignore an unfocused wheel and pass it to the tab scroller.
+
+_WHEEL_WIDGETS = (QSpinBox, QDoubleSpinBox, QComboBox)
+
+
+def _strong_focus():
+    try:
+        return Qt.FocusPolicy.StrongFocus
+    except AttributeError:
+        return Qt.StrongFocus
+
+
+def _wheel_event_type():
+    try:
+        return QEvent.Type.Wheel
+    except AttributeError:
+        return QEvent.Wheel
+
+
+def _child_added_event_type():
+    try:
+        return QEvent.Type.ChildAdded
+    except AttributeError:
+        return QEvent.ChildAdded
+
+
+def wheel_control(widget):
+    """Return the spin or combo that owns widget, or None."""
+    current = widget
+    while current is not None:
+        if isinstance(current, _WHEEL_WIDGETS):
+            return current
+        current = current.parentWidget() if isinstance(current, QWidget) else None
+    return None
+
+
+def _scroll_area_of(widget):
+    current = widget
+    while current is not None:
+        if isinstance(current, QAbstractScrollArea):
+            return current
+        current = current.parentWidget()
+    return None
+
+
+class _UnfocusedWheelFilter(QObject):
+    """Ignore wheel events on an unfocused spin or combo so the panel scrolls."""
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype == _child_added_event_type():
+            child = event.child()
+            if isinstance(child, QWidget):
+                protect_wheel_widgets(child, filter_obj=self)
+            return False
+        if etype != _wheel_event_type():
+            return False
+        control = wheel_control(obj)
+        if control is None or control.hasFocus():
+            return False
+        scroll = _scroll_area_of(control)
+        viewport = scroll.viewport() if scroll is not None else None
+        if viewport is not None and obj is not viewport and obj is not scroll:
+            QApplication.sendEvent(viewport, event)
+        return True
+
+
+def protect_wheel_widgets(root, filter_obj=None):
+    """Give left-panel spins and combos StrongFocus, and ignore an unfocused wheel.
+
+    The filter is kept alive on root as _unfocused_wheel_filter. New children
+    added later (for example, Cleanup fields) are protected the same way.
+    """
+    if root is None:
+        return filter_obj
+    if filter_obj is None:
+        filter_obj = getattr(root, "_unfocused_wheel_filter", None)
+        if filter_obj is None:
+            filter_obj = _UnfocusedWheelFilter(root)
+            root._unfocused_wheel_filter = filter_obj
+            root.installEventFilter(filter_obj)
+    policy = _strong_focus()
+    widgets = []
+    if isinstance(root, _WHEEL_WIDGETS):
+        widgets.append(root)
+    if isinstance(root, QWidget):
+        widgets.extend(root.findChildren(QSpinBox))
+        widgets.extend(root.findChildren(QDoubleSpinBox))
+        widgets.extend(root.findChildren(QComboBox))
+    seen = set()
+    for widget in widgets:
+        marker = id(widget)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        widget.setFocusPolicy(policy)
+        widget.installEventFilter(filter_obj)
+        for child in widget.findChildren(QWidget):
+            child.installEventFilter(filter_obj)
+    return filter_obj
+

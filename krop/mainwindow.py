@@ -1248,7 +1248,8 @@ class MainWindow(QMainWindow):
         """Default the left settings tabs to their text plus a small margin, and allow shrinking."""
         from krop.wrapctrl import (
             LeftPane, enable_group_shrink, enable_wrapping,
-            preferred_left_panel_width, wrap_tab_pages_for_scroll,
+            preferred_left_panel_width, protect_wheel_widgets,
+            wrap_tab_pages_for_scroll,
         )
         tab = self.ui.tabWidget
         try:
@@ -1296,6 +1297,9 @@ class MainWindow(QMainWindow):
         else:
             pane = splitter.widget(0)
         pane.setSizePolicy(Preferred, Expanding)
+        # Spins and combos on Basic/Advanced ignore the wheel until clicked,
+        # so scrolling the tab does not bump values such as Cleanup Passes.
+        protect_wheel_widgets(pane)
         # A first-pass width until showEvent, when saved state can be applied
         # on a realized window size.
         pref = preferred_left_panel_width(tab)
