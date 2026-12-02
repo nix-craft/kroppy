@@ -38,6 +38,7 @@ class Scheduler(object):
         self.prefer_full = set()
         self.in_flight = set()
         self.running = {}
+        self.running_work = {}
         self.running_tier = None
         self.running_page = None
         self.p3_running = 0
@@ -56,6 +57,7 @@ class Scheduler(object):
             self.urgent = None
             self.idle_at = _now()
             self.running = {}
+            self.running_work = {}
             self.running_tier = None
             self.running_page = None
             self.p3_running = 0
@@ -396,20 +398,31 @@ class Scheduler(object):
         self.running_tier = tier
         self.running_page = page
 
-    def set_running(self, tier, page, token=None):
+    def set_running(self, tier, page, token=None, activity=None):
         with self._lock:
             if token is None:
                 token = "_"
             self.running[token] = (tier, page)
+            if activity:
+                self.running_work[token] = (str(activity), page)
+            else:
+                self.running_work.pop(token, None)
             self._sync_running_unlocked()
 
     def clear_running(self, token=None):
         with self._lock:
             if token is None:
                 self.running.clear()
+                self.running_work.clear()
             else:
                 self.running.pop(token, None)
+                self.running_work.pop(token, None)
             self._sync_running_unlocked()
+
+    def active_work(self):
+        """What every busy worker is doing right now: (activity, 0-based page) pairs."""
+        with self._lock:
+            return [item for _token, item in sorted(self.running_work.items(), key=lambda kv: str(kv[0]))]
 
     def unscanned_others(self):
         with self._lock:

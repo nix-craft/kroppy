@@ -1270,6 +1270,9 @@ def test_page_row_status_updates_live(window, qapp):
     panel.show()
     qapp.processEvents()
     panel.begin(3)
+    # No real measurement runs here. A failing background job would now clear
+    # the pending flag and the page status with it.
+    panel._start_p0 = lambda payload: None
     qapp.processEvents()
     headers = [panel.tree.headerItem().text(i) for i in range(panel.tree.columnCount())]
     assert headers[-1] == "Status"
@@ -1706,6 +1709,7 @@ def test_background_full_page_queues_its_ladder(window, qapp):
     """A full analysis of a page that is not on screen still queues its measurements."""
     panel = window.analysisPanel
     panel.stop_workers(2000)
+    panel._start_p0 = lambda payload: None
     panel.begin(2)
     panel._path = "/tmp/doc.pdf"
     panel._scheduler.set_focus(0)

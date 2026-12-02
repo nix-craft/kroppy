@@ -4,6 +4,12 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-01
 
+- **Fix:** A failed preview no longer leaves its page on the hourglass or keeps the final summary and blocker list stale. After every measurement and every failure, a fully scanned image gets its intended (smallest safe) target applied, the failed target stops reserving a worker, and the scheduler carries on with the other pages.
+
+- **Feature:** The Analysis status line lists every page a worker is busy with, taken from the jobs actually running, for example "measuring p7, p8, p9 · first pass p10".
+
+- **Fix:** The Analysis Page, Size, and Status columns never clip their text. Their minimum widths come from the longest text in each column, the font, and the tree's indent, so two- and three-digit page numbers, sizes, and status labels always show, and dragging a column narrower stops at that width.
+
 - **Fix:** The left settings panel opens at the width of the Basic tab's labels, including the checkbox indicator, group-box frames, and the page and tab margins. Unused stacked-widget margins and a reserved scrollbar are not counted, so the panel is not wider than those labels. A saved splitter width below that floor is ignored. The panel can still be dragged narrower; checkbox and radio labels then wrap onto another line instead of clipping. Advanced labels, such as Re-detect margins, may wrap at the Basic startup width.
 
 - **Fix:** Merge identical images no longer overlaps the Extra operations group title.

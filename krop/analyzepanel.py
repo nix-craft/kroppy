@@ -89,6 +89,36 @@ def _log_job(event, job, elapsed=None, error=None, result=None, note=None, worke
         pass
 
 
+_ACTIVITY_ORDER = ("scanning", "measuring", "first pass", "preview")
+
+
+def _job_activity(job):
+    """Short word for what a worker is doing with this job."""
+    kind = (job or {}).get("kind")
+    if kind == "page":
+        return "first pass" if job.get("cheap") else "scanning"
+    if kind == "measure":
+        return "measuring"
+    if kind == "preview":
+        return "preview"
+    return str(kind or "working")
+
+
+def format_active_work(items):
+    """'scanning p5 · measuring p7, p8, p9 · first pass p10' from (activity, 0-based page) pairs."""
+    groups = {}
+    for activity, page in items or []:
+        pages = groups.setdefault(str(activity), set())
+        if page is not None:
+            pages.add(int(page) + 1)
+    names = [n for n in _ACTIVITY_ORDER if n in groups] + sorted(n for n in groups if n not in _ACTIVITY_ORDER)
+    parts = []
+    for name in names:
+        pages = sorted(groups[name])
+        parts.append("%s %s" % (name, ", ".join("p%d" % p for p in pages)) if pages else name)
+    return " \u00b7 ".join(parts)
+
+
 def _page_list(pages, fallback):
     values = pages or ([fallback] if fallback else [])
     return ",".join(str(int(p)) for p in values)
@@ -266,7 +296,8 @@ class _WorkThread(QThread):
                 if self.scheduler.tier(job) is None:
                     self.wake.wait(0.05)
                 continue
-            self.scheduler.set_running(job.get("_tier"), job.get("page"), token=token)
+            self.scheduler.set_running(job.get("_tier"), job.get("page"), token=token,
+                                       activity=_job_activity(job))
             result = None
             paused = False
             error = None
@@ -494,6 +525,7 @@ class AnalysisPanel(QDockWidget):
         header.setStretchLastSection(False)
         for col in range(self.tree.columnCount()):
             header.setSectionResizeMode(col, interactive)
+        self.tree.header().sectionResized.connect(self._on_section_resized)
         self.tree.viewport().installEventFilter(self)
         self.tree.header().installEventFilter(self)
         self.tree.setSelectionMode(_SINGLE)
@@ -644,6 +676,70 @@ class AnalysisPanel(QDockWidget):
                     hint.setHeight(24)
                 child.setSizeHint(0, hint)
 
+    def _content_min_width(self, col):
+        """Narrowest width that shows this column's longest text, from font metrics."""
+        tree = self.tree
+        fm = tree.fontMetrics()
+
+        def width(text):
+            try:
+                return fm.horizontalAdvance(text)
+            except AttributeError:
+                return fm.width(text)
+
+        texts = [tree.topLevelItem(i).text(col) for i in range(tree.topLevelItemCount())]
+        if col == STATUS_COL:
+            texts.extend(_STATUS_LABELS.values())
+        widest = max([width(t) for t in texts] or [0])
+        header = tree.headerItem()
+        if header is not None:
+            try:
+                hfm = tree.header().fontMetrics()
+                try:
+                    head = hfm.horizontalAdvance(header.text(col))
+                except AttributeError:
+                    head = hfm.width(header.text(col))
+            except Exception:
+                head = width(header.text(col))
+            widest = max(widest, head)
+        # Padding for cell margins and the expand arrow come from the font and the tree.
+        pad = width("MM")
+        if col == 0:
+            pad += tree.indentation()
+        return int(widest + pad)
+
+    def _content_minimums(self):
+        return dict((col, self._content_min_width(col)) for col in range(self.tree.columnCount()))
+
+    def _fit_content_columns(self):
+        """Grow every column to at least the width of its longest text; a narrow panel scrolls sideways instead of clipping."""
+        tree = getattr(self, "tree", None)
+        if tree is None or tree.columnCount() <= STATUS_COL:
+            return
+        if getattr(self, "_fitting_columns", False):
+            return
+        self._fitting_columns = True
+        try:
+            for col, need in self._content_minimums().items():
+                if col != STATUS_COL and tree.columnWidth(col) < need:
+                    tree.setColumnWidth(col, need)
+        finally:
+            self._fitting_columns = False
+        viewport = tree.viewport()
+        self._fit_columns_to_viewport(viewport.width() if viewport is not None else tree.width())
+
+    def _on_section_resized(self, col, _old, new):
+        if getattr(self, "_fitting_columns", False) or not 0 <= col < self.tree.columnCount():
+            return
+        if new < self._content_min_width(col):
+            self._fit_content_columns()
+            if self.tree.columnWidth(col) < self._content_min_width(col):
+                self._fitting_columns = True
+                try:
+                    self.tree.setColumnWidth(col, self._content_min_width(col))
+                finally:
+                    self._fitting_columns = False
+
     def _fit_columns_to_viewport(self, view_w):
         """Keep page columns inside the panel so a child row is not beside a scrollbar.
 
@@ -658,16 +754,20 @@ class AnalysisPanel(QDockWidget):
         self._fitting_columns = True
         try:
             stretch = STATUS_COL
+            floors = self._content_minimums()
             others = [i for i in range(tree.columnCount()) if i != stretch]
+            for i in others:
+                if i in floors and tree.columnWidth(i) < floors[i]:
+                    tree.setColumnWidth(i, floors[i])
             used = sum(tree.columnWidth(i) for i in others)
-            if used > view_w - 60:
-                scale = (view_w - 60) / float(used)
+            if used > view_w - floors[stretch]:
+                scale = (view_w - floors[stretch]) / float(used)
                 for i in others:
-                    width = max(32, int(tree.columnWidth(i) * scale))
+                    width = max(32, floors.get(i, 0), int(tree.columnWidth(i) * scale))
                     if tree.columnWidth(i) != width:
                         tree.setColumnWidth(i, width)
                 used = sum(tree.columnWidth(i) for i in others)
-            leftover = max(60, int(view_w - used))
+            leftover = max(60, floors[stretch], int(view_w - used))
             if tree.columnWidth(stretch) != leftover:
                 tree.setColumnWidth(stretch, leftover)
         finally:
@@ -911,7 +1011,17 @@ class AnalysisPanel(QDockWidget):
                     pass
         self._refresh_progress()
 
+    def _active_work_text(self):
+        """Every in-flight job, e.g. 'measuring p7, p8, p9 · first pass p10'."""
+        sched = getattr(self, "_scheduler", None)
+        items = list(sched.active_work()) if sched is not None else []
+        for job in list(getattr(self, "_p0_jobs", None) or []):
+            payload = getattr(job, "payload", None) or {}
+            items.append((_job_activity(payload), payload.get("page")))
+        return format_active_work(items)
+
     def _refresh_progress(self):
+        self._settle_choices()
         self._refresh_page_status()
         if getattr(self, "_scheduler", None) is None or self._scheduler.page_count <= 0:
             return
@@ -919,10 +1029,11 @@ class AnalysisPanel(QDockWidget):
         rec = (self._pages or {}).get(page)
         images = (rec or {}).get("images") or []
         ready = sum(1 for im in images if im.get("target"))
-        if not self._scheduler.background:
+        work = self._active_work_text()
+        if work:
+            other = work
+        elif not self._scheduler.background:
             other = "off"
-        elif self._scheduler.running_tier == 3 and self._scheduler.running_page is not None:
-            other = "scanning p%d" % (int(self._scheduler.running_page) + 1)
         elif self._others_still_working():
             other = "idle"
         else:
@@ -930,7 +1041,8 @@ class AnalysisPanel(QDockWidget):
         if rec is not None and not images:
             line = "page %d: No images on this page — nothing to reduce; other pages: %s" % (page, other)
         else:
-            line = "page %d: %d/%d images ready; other pages: %s" % (page, ready, len(images), other)
+            line = "page %d: %d/%d images ready; %s: %s" % (
+                page, ready, len(images), "working" if work else "other pages", other)
         if getattr(self, "_finalized", False) or getattr(self, "_failed", False):
             return
         self.summary.setText(line)
@@ -1131,6 +1243,80 @@ class AnalysisPanel(QDockWidget):
         else:
             self._mark_target_note(xref, target, "failed: " + short, detail)
         self._log_p0("failed %s xref %s %s: %s" % (payload.get("kind"), xref, target, short), exc)
+        # A failed preview must not hold the queue: drop the urgent claim on
+        # it, then let the scheduler and page status carry on.
+        try:
+            if self._urgent and self._urgent[0] == xref and self._urgent[1] == target:
+                self._urgent = None
+                self._scheduler.set_urgent(None, None)
+            self._wake.set()
+            self._refresh_progress()
+            self._submit_available()
+        except Exception:
+            pass
+
+    def _settle_choices(self):
+        """Apply the intended target once every candidate of an image is measured.
+
+        A page is complete only when its chosen target equals the intended one.
+        If the final measurement came through a path that did not apply it (a
+        failed preview, a placeholder keep), nothing else would, and the page
+        would show its hourglass forever and block the final summary.
+        """
+        holder = self._holder()
+        pages = holder.get("pages") or []
+        if not pages:
+            return
+        from krop.analyze import apply_chosen_target
+        seen = set()
+        changed = False
+        for page in pages:
+            if not page or page.get("scan") != "full":
+                continue
+            for im in page.get("images") or []:
+                xref = im.get("xref")
+                if xref is None:
+                    continue
+                key = im.get("share_key") or str(xref)
+                if key in seen:
+                    continue
+                cands = im.get("candidates") or []
+                if not cands or any(c.get("pending") for c in cands):
+                    continue
+                intended = self._intended_choice(im)
+                chosen = im.get("chosen_target") or im.get("target")
+                if not intended or intended == chosen:
+                    continue
+                cand = None
+                for item in cands:
+                    if item.get("id") == intended:
+                        cand = item
+                        break
+                if cand is None:
+                    continue
+                seen.add(key)
+                fields = dict(cand)
+                cached = self._encoded.get((key, intended))
+                if cached:
+                    fields.update(cached)
+                fields["id"] = intended
+                if intended == "keep":
+                    fields.setdefault("error_mae", 0)
+                    fields.setdefault("error_max", 0)
+                elif fields.get("est_bytes") is None:
+                    continue
+                apply_chosen_target(holder, xref, fields)
+                if not self._choices.get(key) or xref not in self._manual_xrefs:
+                    self._choices.pop(key, None)
+                    self._choices.pop(str(xref), None)
+                for other in pages:
+                    for twin in (other or {}).get("images") or []:
+                        if twin.get("xref") == xref or (twin.get("share_key") or None) == (im.get("share_key") or object()):
+                            if xref not in self._manual_xrefs:
+                                twin["recommended_target"] = intended
+                changed = True
+        if changed:
+            self._refresh_after_choice()
 
     def _close_preview(self, xref, token):
         viewer = getattr(self.parent(), "viewer", None)
@@ -1365,6 +1551,7 @@ class AnalysisPanel(QDockWidget):
                 self.tree.addTopLevelItem(row)
         finally:
             self._selecting = False
+        self._fit_content_columns()
         self._select_followed()
         if getattr(self, "_scheduler", None) is not None:
             focus = (self._follow_page or 1) - 1
@@ -1498,6 +1685,7 @@ class AnalysisPanel(QDockWidget):
             self._host_child_row(child, note)
         # Status is filled in by _refresh_page_status once we know whether
         # this was only a cheap first pass or a finished full analysis.
+        self._fit_content_columns()
 
     def _install_combo(self, child, im):
         combo = TargetCombo(self)
@@ -2049,6 +2237,7 @@ class AnalysisPanel(QDockWidget):
                 continue
             state, text = self._status_for_page(page)
             self._set_page_status(row, state, text)
+        self._fit_content_columns()
 
     def _row_for_page(self, page):
         for i in range(self.tree.topLevelItemCount()):
