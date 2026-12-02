@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Fix:** The analysis process pool now opens the PDF in each worker, and keeps it open, before the first page scan. Earlier warmup only imported the analyze module, so the first four quick scans still each took about 4 seconds to import PyMuPDF and PikePDF and open the file; later pages were about 0.5 seconds. The run log records the warmup time.
+
 - **Fix:** Every preview install, draw, skip, and cache hit is now written to the run log at info, with the page, xref, target, and time in milliseconds. Choosing a Target for all images still installs and draws the cached preview on the page on screen; that path is now logged too. Earlier, a ready preview was applied silently, so the log had no "preview" lines.
 
 - **Fix:** After a hard crop, Save no longer throws away a cached 1-bit, gray, or indexed encoding and starts over from the original image. It crops the already-thresholded bitmap to the new box and only re-does the final JBIG2, CCITT, or Flate step. The log records "reused (cropped cached bitmap)" with the time per image. JPEG and other encodings that cannot be cropped this way are still re-encoded.
@@ -14,7 +16,7 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 - **Fix:** A cached target preview is reused when you change a crop or go to another page. The encoding is only rebuilt if the chosen target or the source image actually changed. Earlier, each page turn and each bottom-edge skip started a new 3–9 second preview job and then threw it away, logged as "a newer pick replaced it". The log now says "cache hit, reused (no re-encode)" when the stream is reused, or "kept, not drawn: page no longer shown (stream cached)" / "target changed (stream cached)" when it is not drawn.
 
-- **Fix:** The analysis process pool is warmed at startup so the first page scans do not each pay the cost of starting a worker.
+- **Fix:** The analysis process pool is started at startup so later page scans do not pay the cost of starting a worker. Opening the file now also opens the PDF in each worker.
 
 ## 2026-12-01
 

@@ -956,6 +956,18 @@ class AnalysisPanel(QDockWidget):
 
     def set_running(self, name):
         self._path = name
+        try:
+            from krop.workpool import default_worker_count, warm_pool
+            count = max(1, int(getattr(self, "_worker_count", 0) or default_worker_count()))
+            path = name
+            def _warm(count=count, path=path):
+                try:
+                    warm_pool(count, path=path)
+                except Exception:
+                    pass
+            threading.Thread(target=_warm, name="kroppy-pool-warm-doc", daemon=True).start()
+        except Exception:
+            pass
         self._data = None
         self._pages = {}
         self._manual_xrefs = set()

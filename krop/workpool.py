@@ -33,10 +33,66 @@ def default_worker_count():
     return max(1, int(os.cpu_count() or 1))
 
 
+_worker_docs = {}
+
+
+def _init_worker():
+    """Import analysis libraries in the worker as soon as it is spawned."""
+    import krop.analyze
+    krop.analyze.require_analysis_deps()
+
+
+def _open_worker_docs(path):
+    """Open (and keep) the PDF in this worker so the first page scan is not the first open."""
+    import pikepdf
+    import pymupdf
+    from krop.analyze import _catalog_images
+
+    path = os.path.abspath(path)
+    held = _worker_docs.get(path)
+    if held is not None:
+        return held
+    for old_path, old in list(_worker_docs.items()):
+        _close_held(old)
+        _worker_docs.pop(old_path, None)
+    doc = pymupdf.open(path)
+    pdf = pikepdf.open(path)
+    try:
+        catalog = _catalog_images(doc)
+    except Exception:
+        catalog = None
+    held = {"doc": doc, "pdf": pdf, "catalog": catalog, "path": path}
+    _worker_docs[path] = held
+    return held
+
+
+def _close_held(held):
+    if not held:
+        return
+    for key in ("doc", "pdf"):
+        try:
+            held[key].close()
+        except Exception:
+            pass
+
+
+def _close_worker_docs(_arg=None):
+    for path, held in list(_worker_docs.items()):
+        _close_held(held)
+        _worker_docs.pop(path, None)
+    return True
+
+
+def _worker_holds_docs(path):
+    return os.path.abspath(path) in _worker_docs
+
+
 def _call_analyze_page(path, index, threshold, cheap):
     from krop.analyze import analyze_page
+    held = _open_worker_docs(path) if path else None
     return analyze_page(
-        path, index, threshold=threshold, defer_heavy=True, cheap=bool(cheap))
+        path, index, threshold=threshold, defer_heavy=True, cheap=bool(cheap),
+        preopened=held)
 
 
 def _get_pool(size):
@@ -51,7 +107,7 @@ def _get_pool(size):
         try:
             import multiprocessing
             ctx = multiprocessing.get_context("spawn")
-            _pool = ctx.Pool(size)
+            _pool = ctx.Pool(size, initializer=_init_worker)
             _pool_size = size
             return _pool
         except Exception:
@@ -83,22 +139,35 @@ def close_pool():
         close_pool_unlocked()
 
 
-def _warmup_worker(_i):
-    # Pay for the spawn and the analyze imports once, at startup.
-    import krop.analyze  # noqa: F401
+def _warmup_worker(path):
+    # Pay for the spawn, the analysis imports, and the first open of this PDF
+    # once, before the first page scan.
+    _init_worker()
+    if path:
+        _open_worker_docs(path)
     return True
 
 
-def warm_pool(workers=None):
-    """Start the process pool and import on each worker, off the first real job."""
+def warm_pool(workers=None, path=None):
+    """Start the process pool, import on each worker, and optionally open path."""
     size = max(1, int(workers or default_worker_count()))
     if size <= 1:
         return
     pool = _get_pool(size)
     if pool is None:
         return
+    import time
+    t0 = time.perf_counter()
     try:
-        list(pool.map(_warmup_worker, range(size)))
+        list(pool.map(_warmup_worker, [path] * size))
+        try:
+            from krop.activitylog import log
+            log("ANALYZE", "pool warm workers=%s%s time=%.0fms" % (
+                size,
+                " path opened" if path else " imports",
+                (time.perf_counter() - t0) * 1000.0))
+        except Exception:
+            pass
     except Exception:
         pass
 

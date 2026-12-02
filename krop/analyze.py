@@ -1844,25 +1844,36 @@ def _one_page(doc, pdf, index, cache, decoded, analyzed, catalog, threshold, def
     return rec
 
 
-def analyze_page(path, index, threshold=None, defer_heavy=True, cheap=False, cancel=None, pause=None):
+def analyze_page(path, index, threshold=None, defer_heavy=True, cheap=False, cancel=None, pause=None, preopened=None):
     """Analyze a single 0-based page. None if cancelled or paused before the end."""
     if cancel is not None and cancel.is_set():
         return None
     require_analysis_deps()
     import pikepdf
     import pymupdf
-    doc = pymupdf.open(path)
-    pdf = pikepdf.open(path)
+    own = preopened is None
+    if not own:
+        doc, pdf = preopened["doc"], preopened["pdf"]
+        catalog = preopened.get("catalog")
+        if catalog is None:
+            catalog = _catalog_images(doc)
+            preopened["catalog"] = catalog
+    else:
+        doc = pymupdf.open(path)
+        pdf = pikepdf.open(path)
+        catalog = None
     try:
         if pause is not None and pause():
             return None
-        catalog = _catalog_images(doc)
+        if catalog is None:
+            catalog = _catalog_images(doc)
         return _one_page(
             doc, pdf, int(index), {"instr": {}, "forms": {}}, {}, {}, catalog,
             threshold, defer_heavy, cheap, None, pause, set(), [])
     finally:
-        doc.close()
-        pdf.close()
+        if own:
+            doc.close()
+            pdf.close()
 
 
 def analyze_file(path, cancel=None, threshold=None, focus=None, on_page=None, on_start=None, on_image=None, defer_heavy=False, yield_to=None):

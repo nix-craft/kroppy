@@ -110,3 +110,22 @@ def test_run_page_job_via_process_pool():
         close_pool()
     assert isinstance(result, dict)
     assert result.get("page") == 1 or result.get("scan")
+
+
+def test_warm_pool_opens_the_doc_in_each_worker():
+    """Warmup imports analysis libraries and opens the PDF in every worker."""
+    from krop.workpool import warm_pool, _get_pool, _worker_holds_docs, close_pool
+
+    path = os.path.join(os.path.dirname(__file__), "data", "scanlike.pdf")
+    if not os.path.isfile(path):
+        return
+    try:
+        warm_pool(2, path=path)
+        pool = _get_pool(2)
+        assert pool is not None
+        flags = list(pool.map(_worker_holds_docs, [path, path]))
+        assert flags == [True, True]
+        result = run_page_job({"path": path, "page": 0, "threshold": 4.0, "cheap": True}, workers=2)
+        assert isinstance(result, dict)
+    finally:
+        close_pool()
