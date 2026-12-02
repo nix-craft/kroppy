@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Feature:** The option to recover and view crop boxes when opening a kroppy-saved PDF is also on the Advanced tab, so it can be changed when the system file dialog is used. It is the same setting as the checkbox on kroppy's own Open dialog, and the two stay in sync.
+
 - **Fix:** Choosing a Target for all images now applies that target on every page, including the page on screen, and installs its cached preview. If a measurement is over the error limit, the target is still applied when you picked it explicitly; the dropdown marks the row (for example "mae 35.0 > 4.0") and the log records "over limit" with the numbers. Recommended (per image) still skips an over-limit target. Page 1 of a color scan can have a much higher error than later grayscale pages; that is real, not a bad cache.
 
 - **Fix:** A cached target preview is reused when you change a crop or go to another page. The encoding is only rebuilt if the chosen target or the source image actually changed. Earlier, each page turn and each bottom-edge skip started a new 3–9 second preview job and then threw it away, logged as "a newer pick replaced it". The log now says "cache hit, reused (no re-encode)" when the stream is reused, or "kept, not drawn: page no longer shown (stream cached)" / "target changed (stream cached)" when it is not drawn.

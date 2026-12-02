@@ -311,6 +311,24 @@ class MainWindow(QMainWindow):
             basic.insertSpacing(index + 2, 12)
         elif basic is not None:
             basic.addWidget(self.checkDedup)
+        self.checkRecoverCrops = QCheckBox(
+            self.tr("Show existing crop boxes as editable selections (open at full page size)"),
+            self.ui.tabAdvanced)
+        self.checkRecoverCrops.setObjectName("recoverCrops")
+        self.checkRecoverCrops.setToolTip(self.tr(
+            "When opening a PDF already cropped by kroppy, expand it to the original "
+            "page size and show the crop boxes as selections. This is the same option "
+            "as on the Open dialog. The system file dialog cannot show that checkbox, "
+            "so it is also here."))
+        self.checkRecoverCrops.setChecked(self.recoverCrops)
+        self.checkRecoverCrops.toggled.connect(self._on_recover_crops_toggled)
+        advanced = getattr(self.ui, "verticalLayout_5", None)
+        if advanced is not None:
+            # Sit above the expanding spacer at the bottom of the Advanced tab.
+            index = max(0, advanced.count() - 1)
+            advanced.insertWidget(index, self.checkRecoverCrops)
+        else:
+            self.ui.tabAdvanced.layout().addWidget(self.checkRecoverCrops)
         # [skip-region patch] minimum white gap that counts as a break between regions
         self.spinMinGap = QSpinBox(self)
         self.spinMinGap.setRange(1, 500)
@@ -667,6 +685,20 @@ class MainWindow(QMainWindow):
     def recoverCrops(self):
         return QSettings().value("Open/RecoverCrops", "true") != "false"
 
+    def _on_recover_crops_toggled(self, checked):
+        QSettings().setValue("Open/RecoverCrops", "true" if checked else "false")
+
+    def _sync_recover_crops_box(self):
+        """Keep the Advanced checkbox in line with the saved Open/RecoverCrops setting."""
+        box = getattr(self, "checkRecoverCrops", None)
+        if box is None:
+            return
+        want = self.recoverCrops
+        if box.isChecked() != want:
+            box.blockSignals(True)
+            box.setChecked(want)
+            box.blockSignals(False)
+
     def slotOpenFile(self):
         force_qt = self.forceQtFileDialog or qt_file_dialog_requested()
         app = QApplication.instance()
@@ -696,6 +728,7 @@ class MainWindow(QMainWindow):
             return
         check = widgets["checkbox"]
         QSettings().setValue("Open/RecoverCrops", "true" if check.isChecked() else "false")
+        self._sync_recover_crops_box()
         files = dlg.selectedFiles()
         if files:
             self.openFile(files[0], check.isChecked())
