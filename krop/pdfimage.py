@@ -108,6 +108,236 @@ def apply_cached_choices(output_path, dedup=False):
     return n
 
 
+def list_file_images(path):
+    """Unique images per page, in get_images order, with stream filter/bpc/size."""
+    import hashlib
+    import pymupdf
+    doc = pymupdf.open(path)
+    out = []
+    try:
+        count = doc.page_count
+        for index in range(count):
+            page_no = index + 1
+            seen = set()
+            order = 0
+            try:
+                images = doc[index].get_images(full=True)
+            except Exception:
+                images = []
+            for im in images:
+                xref = int(im[0])
+                if xref in seen:
+                    continue
+                seen.add(xref)
+                try:
+                    raw = doc.xref_stream_raw(xref) or b""
+                except Exception:
+                    raw = b""
+                try:
+                    filt = doc.xref_get_key(xref, "Filter")[1] or str(im[8] or "")
+                except Exception:
+                    filt = str(im[8] or "")
+                try:
+                    bpc_key = doc.xref_get_key(xref, "BitsPerComponent")[1]
+                    bpc = int(str(bpc_key).lstrip("/")) if bpc_key not in (None, "", "null") else int(im[4] or 0)
+                except Exception:
+                    bpc = int(im[4] or 0)
+                out.append({
+                    "page": page_no,
+                    "index": order,
+                    "xref": xref,
+                    "filter": _short_filter(filt),
+                    "bpc": bpc,
+                    "bytes": len(raw),
+                    "sha": hashlib.sha256(raw).hexdigest() if raw else "",
+                    "width": int(im[2] or 0),
+                    "height": int(im[3] or 0),
+                    "colorspace": str(im[5] or ""),
+                })
+                order += 1
+    finally:
+        doc.close()
+    return out
+
+
+def _short_filter(value):
+    text = str(value or "").replace(" ", "")
+    text = text.strip("[]()<>")
+    parts = [p for p in text.replace(",", "/").split("/") if p]
+    return "+".join(parts) if parts else "-"
+
+
+def _fmt_size(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "?"
+    if n < 1024:
+        return "%d B" % n
+    if n < 1024 * 1024:
+        return "%.1f KB" % (n / 1024.0)
+    return "%.2f MB" % (n / (1024.0 * 1024.0))
+
+
+def _source_page_for(out_page, source_pages):
+    """1-based source page for a 1-based output page, or None if unmapped."""
+    if not source_pages:
+        return out_page
+    i = int(out_page) - 1
+    if i < 0 or i >= len(source_pages):
+        return None
+    try:
+        return int(source_pages[i]) + 1
+    except (TypeError, ValueError):
+        return None
+
+
+def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False):
+    """Encode each output image to its Analysis target after hard crop, then install.
+
+    Matching is by source page and image order, because a hard crop rewrites
+    streams (and may change xrefs). Images whose target is keep are skipped.
+    A still-pending target is encoded now, not skipped. Failures are logged
+    and that image is left unchanged so the rest of the save can finish.
+    """
+    import os
+    import time
+    from krop.activitylog import log
+    from krop.imagetarget import encode_file_image
+
+    before_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
+    images = list_file_images(output_path)
+    log("SAVE", "apply targets file=%s size=%s (%d bytes) images=%d plan=%d" % (
+        output_path, _fmt_size(before_size), before_size, len(images), len(plan or [])))
+
+    by_src = {}
+    for item in plan or []:
+        try:
+            page = int(item.get("page") or 0)
+            index = int(item.get("index") or 0)
+        except (TypeError, ValueError):
+            log("SAVE", "skip malformed plan entry %r" % (item,))
+            continue
+        by_src.setdefault((page, index), item)
+
+    if not images and not (plan or []) and not dedup:
+        log("SAVE", "no images and no targets; nothing to encode")
+        return 0
+
+    used_keys = set()
+    armed = 0
+    skipped = 0
+    errors = 0
+    pending_now = 0
+    for img in images:
+        src_page = _source_page_for(img["page"], source_pages)
+        key = (src_page, img["index"]) if src_page is not None else None
+        item = by_src.get(key) if key is not None else None
+        if item is not None:
+            used_keys.add(key)
+            target = str(item.get("target") or "")
+            pending = bool(item.get("pending"))
+        else:
+            target = ""
+            pending = False
+        prefix = "page=%s xref=%s" % (img["page"], img["xref"])
+        if src_page is not None and src_page != img["page"]:
+            prefix += " source-page=%s" % src_page
+        before = "before filter=%s bpc=%s size=%s (%d bytes)" % (
+            img["filter"], img["bpc"], _fmt_size(img["bytes"]), img["bytes"])
+        if not target:
+            log("SAVE", "skip %s %s no Analysis target; left unchanged" % (prefix, before))
+            skipped += 1
+            continue
+        if target == "keep":
+            log("SAVE", "skip %s target=keep %s" % (prefix, before))
+            skipped += 1
+            continue
+        if pending:
+            pending_now += 1
+            log("SAVE", "pending %s target=%s encoded at save time; %s" % (
+                prefix, target, before))
+        else:
+            log("SAVE", "encode %s target=%s %s" % (prefix, target, before))
+        t0 = time.perf_counter()
+        try:
+            entry = encode_file_image(
+                output_path, img["xref"], target, img["bytes"], img["filter"])
+            enc = cached_encoded(output_path, img["xref"], target)
+            elapsed = time.perf_counter() - t0
+            if not enc or not enc.get("data"):
+                note = ""
+                if isinstance(entry, dict):
+                    note = entry.get("note") or entry.get("gate") or ""
+                log("SAVE", "error %s target=%s encode produced no stream after %.3fs%s" % (
+                    prefix, target, elapsed, (": " + note) if note else ""))
+                errors += 1
+                continue
+            sha = enc.get("source_sha") or img.get("sha")
+            arm_save(sha, enc)
+            keys = enc.get("keys") or {}
+            after_filt = _short_filter(keys.get("Filter") or enc.get("codec") or "")
+            try:
+                after_bpc = int(keys.get("BitsPerComponent") or 0)
+            except (TypeError, ValueError):
+                after_bpc = 0
+            after_n = len(enc["data"])
+            log("SAVE", "encoded %s target=%s time=%.3fs after filter=%s bpc=%s size=%s (%d bytes)" % (
+                prefix, target, elapsed, after_filt, after_bpc or "-",
+                _fmt_size(after_n), after_n))
+            armed += 1
+        except Exception as err:
+            elapsed = time.perf_counter() - t0
+            import traceback
+            log("ERROR", "encode failed %s target=%s after %.3fs: %r\n%s" % (
+                prefix, target, elapsed, err, traceback.format_exc().rstrip()))
+            errors += 1
+
+    for key, item in by_src.items():
+        if key in used_keys:
+            continue
+        log("SAVE", "unmatched plan page=%s index=%s xref=%s target=%s (not in output)" % (
+            item.get("page"), item.get("index"), item.get("xref"), item.get("target")))
+
+    applied = 0
+    try:
+        applied = apply_cached_choices(output_path, dedup=dedup)
+    except Exception as err:
+        import traceback
+        log("ERROR", "installing chosen encodings failed: %r\n%s" % (
+            err, traceback.format_exc().rstrip()))
+        errors += 1
+
+    after_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
+    after_images = []
+    try:
+        after_images = list_file_images(output_path)
+    except Exception as err:
+        log("SAVE", "could not re-read output images: %r" % err)
+    after_by = {(im["page"], im["index"]): im for im in after_images}
+    for img in images:
+        got = after_by.get((img["page"], img["index"]))
+        if not got:
+            continue
+        if (got["filter"], got["bpc"], got["bytes"]) != (img["filter"], img["bpc"], img["bytes"]):
+            log("SAVE", "installed page=%s xref=%s (was xref=%s) after filter=%s bpc=%s size=%s (%d bytes)" % (
+                got["page"], got["xref"], img["xref"], got["filter"], got["bpc"],
+                _fmt_size(got["bytes"]), got["bytes"]))
+        else:
+            # Only interesting when we tried to encode this image.
+            src_page = _source_page_for(img["page"], source_pages)
+            item = by_src.get((src_page, img["index"])) if src_page is not None else None
+            if item and str(item.get("target") or "") not in ("", "keep"):
+                log("SAVE", "unchanged page=%s xref=%s target=%s filter=%s bpc=%s size=%s (%d bytes)" % (
+                    img["page"], img["xref"], item.get("target"), img["filter"],
+                    img["bpc"], _fmt_size(img["bytes"]), img["bytes"]))
+
+    log("SAVE", "done applied=%d armed=%d skipped=%d pending-at-save=%d errors=%d file %s → %s (%d → %d bytes)" % (
+        applied, armed, skipped, pending_now, errors,
+        _fmt_size(before_size), _fmt_size(after_size), before_size, after_size))
+    return applied
+
+
 def _flate_for_save(enc):
     """Preview streams use zlib level 6. Save writes the same samples at level 9."""
     raw = enc.get("flate_raw")

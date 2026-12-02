@@ -214,14 +214,15 @@ def _reset_log(activitylog, snap):
     activitylog._mode, activitylog._f, activitylog._path, activitylog._policy, \
         activitylog._errors, activitylog._location, activitylog._buf, \
         activitylog._stopped, activitylog._last_input, activitylog._log_where, \
-        activitylog._cli_keep, activitylog._cli_location = snap
+        activitylog._cli_keep, activitylog._cli_location, activitylog._prompt_delete = snap
 
 
 def _snap_log(activitylog):
     return (activitylog._mode, activitylog._f, activitylog._path, activitylog._policy,
             activitylog._errors, activitylog._location, list(activitylog._buf),
             activitylog._stopped, activitylog._last_input, activitylog._log_where,
-            activitylog._cli_keep, activitylog._cli_location)
+            activitylog._cli_keep, activitylog._cli_location,
+            getattr(activitylog, "_prompt_delete", False))
 
 
 def _isolate_log(activitylog):
@@ -311,19 +312,88 @@ def test_log_preferences_wording_and_save(window):
     from krop.qt import QRadioButton, QSettings
     dlg = window.makeLogPreferencesDialog()
     texts = [b.text() for b in dlg.findChildren(QRadioButton)]
-    assert "Delete after clean save (default)" in texts
+    assert "Delete when closing or opening a new file, if there were no errors (default)" in texts
     assert "Always keep" in texts
     assert "Off (no log)" in texts
     assert "Beside the PDF" in texts
     assert any(t.startswith("Central folder (") for t in texts)
     assert dlg.findChild(QRadioButton, "logKeep-on-error").isChecked()
     assert dlg.findChild(QRadioButton, "logPlace-beside").isChecked()
+    from krop.qt import QCheckBox
+    prompt = dlg.findChild(QCheckBox, "logPromptDelete")
+    assert prompt is not None
+    assert "Ask before deleting the log" in prompt.text()
+    assert not prompt.isChecked()
     dlg.findChild(QRadioButton, "logKeep-always").setChecked(True)
     dlg.findChild(QRadioButton, "logPlace-central").setChecked(True)
+    prompt.setChecked(True)
     try:
         window.applyLogPreferencesDialog(dlg)
         assert QSettings().value("Log/Keep") == "always"
         assert QSettings().value("Log/Location") == "central"
+        assert str(QSettings().value("Log/PromptDelete")).lower() in ("true", "1", "yes")
     finally:
         QSettings().setValue("Log/Keep", "on-error")
         QSettings().setValue("Log/Location", "beside")
+        QSettings().setValue("Log/PromptDelete", "false")
+
+
+def test_clean_save_keeps_log_and_session(tmp_path):
+    """A clean save must not delete the log or start a new SESSION header."""
+    from krop import activitylog
+    snap = _snap_log(activitylog)
+    held = _isolate_log(activitylog)
+    path = tmp_path / "page.kroppy.log"
+    try:
+        activitylog._mode = "auto"
+        activitylog._policy = "on-error"
+        activitylog._errors = False
+        activitylog._stopped = False
+        activitylog._prompt_delete = False
+        activitylog._cli_keep = None
+        activitylog._switch_log(str(path))
+        activitylog.log("OPEN", "page.pdf")
+        activitylog.note_clean_save()
+        activitylog.log("SAVE", "still going")
+        assert path.is_file()
+        text = path.read_text()
+        assert text.count("SESSION kroppy") == 1
+        assert "finished; log kept until close or a new file" in text
+        assert "still going" in text
+        assert "STOP" not in text
+        # Same path again must not write a second header.
+        activitylog.attach_input(str(tmp_path / "page.pdf"))
+        assert path.read_text().count("SESSION kroppy") == 1
+    finally:
+        if activitylog._f is not None and activitylog._f is not held:
+            activitylog._f.close()
+        activitylog._f = held
+        _reset_log(activitylog, snap)
+        activitylog._f = held
+
+
+def test_finish_if_different_ends_previous_log(tmp_path):
+    from krop import activitylog
+    snap = _snap_log(activitylog)
+    held = _isolate_log(activitylog)
+    first = tmp_path / "one.kroppy.log"
+    try:
+        activitylog._mode = "auto"
+        activitylog._policy = "on-error"
+        activitylog._errors = False
+        activitylog._stopped = False
+        activitylog._prompt_delete = False
+        activitylog._cli_keep = None
+        activitylog._location = "beside"
+        activitylog._switch_log(str(first))
+        activitylog.log("OPEN", "one.pdf")
+        assert first.is_file()
+        activitylog.finish_if_different(str(tmp_path / "two.pdf"))
+        assert not first.exists()
+        assert activitylog._f is None
+    finally:
+        if activitylog._f is not None and activitylog._f is not held:
+            activitylog._f.close()
+        activitylog._f = held
+        _reset_log(activitylog, snap)
+        activitylog._f = held

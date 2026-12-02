@@ -2,8 +2,9 @@
 """Activity log for kroppy.
 
 By default each run appends to <input>.kroppy.log beside the PDF. The file is
-flushed on every line. It is deleted when the session ends with no ERROR
-lines (a clean save, or closing without saving). Errors keep the log.
+flushed on every line. It is kept through repeated saves of the same document.
+The session ends when the app closes or a different file is opened; the log is
+then deleted only if Log/Keep says so, or if the user is asked and agrees.
 --log FILE / KROP_LOG=FILE appends to that file and never deletes it.
 --log off / KROP_LOG=off / --log-keep never writes nothing.
 
@@ -34,6 +35,7 @@ _log_where = None
 _stopped = False
 _level = "info"      # info | verbose
 _cli_level = None
+_prompt_delete = False
 _CENTRAL_DAYS = 30
 
 
@@ -173,16 +175,16 @@ def _should_delete():
     return not _errors
 
 
-def _end_log(delete):
+def _end_log(delete, reason="kroppy exiting"):
     """Write the closing line, close the handle, then optionally delete."""
     global _path
     path = _path
     if _f is not None:
-        log("STOP", "kroppy exiting")
+        log("STOP", reason)
     _close_log_file()
     if delete:
         _delete_log_file(path)
-        _path = None
+    _path = None
 
 
 def _switch_log(path):
@@ -190,10 +192,10 @@ def _switch_log(path):
     global _f, _path, _errors
     path = os.path.abspath(path)
     if _f is not None and _path == path:
-        _write_header(path)
+        # Same document: keep the existing session, no new header.
         return path
     if _f is not None:
-        _end_log(_should_delete())
+        _end_log(_should_delete(), reason="opening a different file")
         _errors = False
     _f = _try_open(path)
     _path = path
@@ -276,20 +278,65 @@ def log_where():
 
 
 def note_clean_save():
-    """A save finished. Drop the log when this session has no errors."""
+    """A save finished. The log stays open until close or a different file."""
+    log("SAVE", "finished; log kept until close or a new file")
+
+
+def _prompt_wanted():
+    if _cli_keep is not None:
+        return False
+    return bool(_prompt_delete)
+
+
+def _ask_delete_log(parent):
+    """Ask 'Delete the run log?'. Falls back to Log/Keep if no UI is available."""
+    try:
+        visible = parent is not None and bool(parent.isVisible())
+    except Exception:
+        visible = False
+    if not visible:
+        return _should_delete()
+    try:
+        yes = QMessageBox.StandardButton.Yes
+        no = QMessageBox.StandardButton.No
+    except AttributeError:
+        yes = QMessageBox.Yes
+        no = QMessageBox.No
+    try:
+        answer = QMessageBox.question(
+            parent, "Run log", "Delete the run log?", yes | no, no)
+    except Exception:
+        return _should_delete()
+    return answer == yes
+
+
+def finish_document_log(parent=None, reason="document closed"):
+    """End the current document log: on close, or when a different file is opened."""
     global _errors
-    if not _should_delete():
+    if _f is None and not _path:
         return
-    reopen = _last_input
-    _end_log(delete=True)
+    delete = _ask_delete_log(parent) if _prompt_wanted() else _should_delete()
+    _end_log(delete, reason=reason)
     _errors = False
-    if reopen and _mode == "auto":
-        attach_input(reopen)
+
+
+def finish_if_different(input_path, parent=None):
+    """If a different document is being opened, end the current log first."""
+    if _mode != "auto" or not input_path or not _path:
+        return
+    try:
+        target = os.path.abspath(_auto_log_path(input_path))
+    except Exception:
+        return
+    if os.path.abspath(_path) != target:
+        finish_document_log(parent, reason="opening a different file")
 
 
 def apply_preferences():
-    """Re-read Log/Keep and Log/Location unless this process locked them."""
-    global _policy, _location, _mode
+    """Re-read Log/Keep, Log/Location, and Log/PromptDelete unless locked by the CLI."""
+    global _policy, _location, _mode, _prompt_delete
+    if _cli_keep is None:
+        _prompt_delete = _saved_prompt()
     if _cli_keep is None and _mode != "explicit":
         _policy = _saved_policy()
         if _policy == "off":
@@ -306,6 +353,11 @@ def _saved_policy():
     if value not in ("on-error", "always", "off"):
         return "on-error"
     return value
+
+
+def _saved_prompt():
+    value = _settings_value("Log/PromptDelete", "false")
+    return str(value).lower() in ("true", "1", "yes")
 
 
 def _saved_location():
@@ -406,7 +458,7 @@ def install(win, path, keep=None, location=None, level=None):
     level 'verbose' logs every analysis job and scheduler decision.
     """
     global _mode, _f, _path, _buf, _policy, _location, _cli_keep, _cli_location
-    global _errors, _stopped, _last_input, _log_where
+    global _errors, _stopped, _last_input, _log_where, _prompt_delete
     if _f is not None:
         _end_log(_should_delete())
     _errors = False
@@ -424,6 +476,7 @@ def install(win, path, keep=None, location=None, level=None):
         _policy = "on-error"
     else:
         _policy = _saved_policy()
+    _prompt_delete = _saved_prompt() if keep is None else False
     if _location == "central":
         prune_central_logs()
     if level not in (None, ""):
@@ -480,4 +533,11 @@ def _stop():
     if _stopped:
         return
     _stopped = True
-    _end_log(_should_delete())
+    parent = None
+    try:
+        app = QApplication.instance()
+        if app is not None:
+            parent = app.activeWindow()
+    except Exception:
+        parent = None
+    finish_document_log(parent, reason="kroppy exiting")

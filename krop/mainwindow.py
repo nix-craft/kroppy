@@ -483,7 +483,7 @@ class MainWindow(QMainWindow):
         keep_group = QButtonGroup(dlg)
         keep_buttons = {}
         for key, label in (
-                ("on-error", self.tr("Delete after clean save (default)")),
+                ("on-error", self.tr("Delete when closing or opening a new file, if there were no errors (default)")),
                 ("always", self.tr("Always keep")),
                 ("off", self.tr("Off (no log)"))):
             button = QRadioButton(label)
@@ -492,6 +492,12 @@ class MainWindow(QMainWindow):
             layout.addWidget(button)
             keep_buttons[key] = button
         keep_buttons.get(keep, keep_buttons["on-error"]).setChecked(True)
+        prompt_raw = settings.value("Log/PromptDelete", False)
+        prompt_on = str(prompt_raw).lower() in ("true", "1", "yes")
+        prompt_box = QCheckBox(self.tr("Ask before deleting the log"))
+        prompt_box.setObjectName("logPromptDelete")
+        prompt_box.setChecked(prompt_on)
+        layout.addWidget(prompt_box)
         layout.addWidget(QLabel(self.tr("Where to write it")))
         place_group = QButtonGroup(dlg)
         place_buttons = {}
@@ -516,6 +522,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
         dlg._keep_buttons = keep_buttons
         dlg._place_buttons = place_buttons
+        dlg._prompt_box = prompt_box
         return dlg
 
     def applyLogPreferencesDialog(self, dlg):
@@ -527,9 +534,11 @@ class MainWindow(QMainWindow):
         for key, button in dlg._place_buttons.items():
             if button.isChecked():
                 place = key
+        prompt = bool(getattr(dlg, "_prompt_box", None) and dlg._prompt_box.isChecked())
         settings = QSettings()
         settings.setValue("Log/Keep", keep)
         settings.setValue("Log/Location", place)
+        settings.setValue("Log/PromptDelete", "true" if prompt else "false")
         settings.sync()
         from krop.activitylog import apply_preferences
         apply_preferences()
@@ -587,7 +596,8 @@ class MainWindow(QMainWindow):
 
     def openFile(self, fileName, recoverCrops=None):
         if fileName:
-            from krop.activitylog import attach_input
+            from krop.activitylog import attach_input, finish_if_different
+            finish_if_different(fileName, self)
             fallback = attach_input(fileName)
             if fallback:
                 from krop.activitylog import log_where
@@ -771,7 +781,7 @@ class MainWindow(QMainWindow):
                 cropper.writeToFile(outputFileName)
             if self.ui.checkHardCrop.isChecked():
                 self.hardCropFile(outputFileName)
-            self._applyChosenEncodings(outputFileName)
+            self._applyChosenEncodings(outputFileName, source_pages=list(pages))
             from krop.activitylog import note_clean_save
             note_clean_save()
             QApplication.restoreOverrideCursor()
@@ -811,17 +821,27 @@ class MainWindow(QMainWindow):
                         "\n\n{0}").format(err))
                 raise err
 
-    def _applyChosenEncodings(self, outputFileName):
-        """Write the desky-scan-tools bytes chosen in the dock, unchanged, then optionally dedup."""
+    def _applyChosenEncodings(self, outputFileName, source_pages=None):
+        """After hard crop, encode each image to its Analysis target, then optionally dedup."""
         try:
-            from krop.pdfimage import apply_cached_choices
+            from krop.pdfimage import apply_targets_to_file
             dedup = False
             box = getattr(self, "checkDedup", None)
             if box is not None:
                 dedup = bool(box.isChecked())
-            apply_cached_choices(outputFileName, dedup=dedup)
+            plan = []
+            panel = getattr(self, "analysisPanel", None)
+            if panel is not None and hasattr(panel, "save_target_plan"):
+                try:
+                    plan = panel.save_target_plan() or []
+                except Exception as err:
+                    log("SAVE", "could not read Analysis targets: %r" % err)
+            apply_targets_to_file(
+                outputFileName, plan, source_pages=source_pages, dedup=dedup)
         except Exception as err:
-            log("SAVE", "chosen encodings not applied: %r" % err)
+            import traceback
+            log("ERROR", "chosen encodings not applied: %r\n%s" % (
+                err, traceback.format_exc().rstrip()))
 
     def hardCropFile(self, outputFileName):
         """Physically crop embedded images to the visible box. Never fails the save."""
@@ -1913,3 +1933,8 @@ class MainWindow(QMainWindow):
                 spinner.stop()
         self.cancelAnalysis(wait=True)
         self.writeSettings()
+        try:
+            from krop.activitylog import finish_document_log
+            finish_document_log(self, reason="document closed")
+        except Exception:
+            pass

@@ -1601,6 +1601,50 @@ class AnalysisPanel(QDockWidget):
                 plan.append({"xref": xref, "target": str(chosen)})
         return plan
 
+    def save_target_plan(self):
+        """Every image's intended save target, in page and image order.
+
+        Includes keep (so Save can log the skip) and marks targets that were
+        still pending, so they can be encoded at save time instead of skipped.
+        """
+        pages = []
+        data = self._data or {}
+        if data.get("pages") and not data.get("error"):
+            pages = data.get("pages") or []
+        else:
+            pages = list(getattr(self, "_pages", {}).values())
+        plan = []
+        for page in pages:
+            if not page:
+                continue
+            try:
+                page_no = int(page.get("page") or 0)
+            except (TypeError, ValueError):
+                continue
+            for index, im in enumerate(page.get("images") or []):
+                target, pending = self._save_choice(im)
+                plan.append({
+                    "page": page_no,
+                    "index": index,
+                    "xref": im.get("xref"),
+                    "target": str(target or "keep"),
+                    "pending": bool(pending),
+                })
+        return plan
+
+    def _save_choice(self, im):
+        """Target to write on Save, and whether it was still pending."""
+        pending = any(c.get("pending") for c in (im or {}).get("candidates") or [])
+        intended = self._intended_choice(im)
+        if intended and intended != "keep":
+            return intended, pending
+        if pending:
+            from krop.imagetarget import choose_smallest
+            best = choose_smallest((im or {}).get("candidates") or [], (im or {}).get("bytes") or 0)
+            if best and best.get("id") and best.get("id") != "keep":
+                return best["id"], True
+        return intended or "keep", pending
+
     def _fill(self, data):
         if not data:
             self.summary.setText("Analysis cancelled.")
