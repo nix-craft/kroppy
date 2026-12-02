@@ -14,6 +14,7 @@ the Free Software Foundation; either version 3 of the License, or
 """
 
 import sys
+import time
 
 from krop.config import PYQT6
 from krop.qt import *
@@ -22,6 +23,22 @@ from krop.viewerselections import ViewerSelections
 from krop.imagehighlight import (
     HIGHLIGHT_DIM, HIGHLIGHT_HALO, HIGHLIGHT_HALO_WIDTH, HIGHLIGHT_RED,
     HIGHLIGHT_WIDTH, VIEW_DPI, map_image_rects)
+
+
+def _log_preview_event(viewer, applied, xref, target, t0):
+    try:
+        from krop.activitylog import log_preview
+        ms = (time.perf_counter() - t0) * 1000.0
+        page = int(getattr(viewer, "currentPageIndex", 0) or 0) + 1
+        if applied:
+            log_preview("install", page, xref, target, ms)
+            log_preview("draw", page, xref, target, ms)
+        else:
+            log_preview("skip", page, xref, target, ms,
+                        getattr(viewer, "_preview_refusal", None) or "not drawn")
+    except Exception:
+        pass
+
 
 
 class _Spinner(QObject):
@@ -518,15 +535,40 @@ class AbstractViewerItem(QGraphicsItem):
         self._preview_path = path
         self._preview_plan = items
         self._preview_wanted = wanted
+        t0 = time.perf_counter()
+        page = int(getattr(self, "currentPageIndex", 0) or 0) + 1
         self._hydrate_ready_streams(path, items)
+        ready = getattr(self, "_ready_streams", {}) or {}
+        applied = False
         if not items:
             self._preview_doc = None
             self._preview_choices = ()
             if self._images:
                 self._images = [None for _ in self._images]
         elif self._apply_ready_streams():
+            applied = True
             for xref, target, rot in wanted:
                 self._preview_cache[(xref, target, rot)] = True
+        ms = (time.perf_counter() - t0) * 1000.0
+        try:
+            from krop.activitylog import log_preview
+            if not items:
+                log_preview("skip", page=page, ms=ms, reason="keep or no preview plan")
+            else:
+                for item in items:
+                    xref, target = int(item["xref"]), str(item["target"])
+                    blob = ready.get((xref, target))
+                    if blob and blob.get("data"):
+                        log_preview("cache hit", page, xref, target, ms, "reused (no re-encode)")
+                    if applied:
+                        log_preview("install", page, xref, target, ms)
+                        log_preview("draw", page, xref, target, ms)
+                    elif blob and blob.get("data"):
+                        log_preview("skip", page, xref, target, ms, "apply failed")
+                    else:
+                        log_preview("skip", page, xref, target, ms, "stream not ready")
+        except Exception:
+            pass
         self.update()
 
     def _hydrate_ready_streams(self, path, items):
@@ -575,6 +617,7 @@ class AbstractViewerItem(QGraphicsItem):
         does not decode the image a second time. A stale token is not a new
         pick: if the plan still wants this target, the stream is installed.
         """
+        t0 = time.perf_counter()
         try:
             xref = int(xref)
         except (TypeError, ValueError):
@@ -590,10 +633,12 @@ class AbstractViewerItem(QGraphicsItem):
         if expected is not None and token != expected and not same_pick:
             # The chosen target for this image actually changed.
             self._preview_refusal = "superseded"
+            _log_preview_event(self, False, xref, target, t0)
             return False
         if not same_pick:
             # The page changed after the job started. Stream is kept for later.
             self._preview_refusal = "not-on-page"
+            _log_preview_event(self, False, xref, target, t0)
             return False
         applied = self._apply_ready_streams()
         if rendered and rendered.get("rgb") is not None:
@@ -605,6 +650,7 @@ class AbstractViewerItem(QGraphicsItem):
             # Same pick: drop the hourglass even if the token is stale.
             if self._busy_xref == xref:
                 self.clearBusy()
+        _log_preview_event(self, applied, xref, target, t0)
         self.update()
         return applied
 

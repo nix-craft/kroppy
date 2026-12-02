@@ -100,6 +100,22 @@ def is_verbose():
     return _level == "verbose"
 
 
+def log_preview(action, page=None, xref=None, target=None, ms=None, reason=None):
+    """Record a preview install, draw, skip, or cache hit at the info level."""
+    parts = [str(action)]
+    if page is not None:
+        parts.append("page=%s" % page)
+    if xref is not None:
+        parts.append("xref=%s" % xref)
+    if target not in (None, ""):
+        parts.append("target=%s" % target)
+    if ms is not None:
+        parts.append("time=%.0fms" % float(ms))
+    if reason:
+        parts.append(str(reason))
+    log("PREVIEW", " ".join(parts))
+
+
 def log(kind, msg):
     global _errors
     if _mode == "off":

@@ -1851,12 +1851,29 @@ class MainWindow(QMainWindow):
         panel = getattr(self, "analysisPanel", None)
         if viewer is None or panel is None:
             return
+        page = int(getattr(viewer, "currentPageIndex", 0) or 0) + 1
         if self._preview_hold or not panel.isVisible() or not panel.preview_enabled():
             viewer.clearPreviews()
+            try:
+                from krop.activitylog import log_preview
+                if self._preview_hold:
+                    reason = "preview hold"
+                elif not panel.isVisible():
+                    reason = "dock hidden"
+                else:
+                    reason = "preview disabled"
+                log_preview("skip", page=page, reason=reason)
+            except Exception:
+                pass
             return
         path = getattr(self, "fileName", None)
         if not path or viewer.isEmpty():
             viewer.clearPreviews()
+            try:
+                from krop.activitylog import log_preview
+                log_preview("skip", page=page, reason="no file" if not path else "empty viewer")
+            except Exception:
+                pass
             return
         try:
             rotation = viewer.pageGetRotation(viewer.currentPageIndex)

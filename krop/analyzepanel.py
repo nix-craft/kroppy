@@ -1079,6 +1079,14 @@ class AnalysisPanel(QDockWidget):
     def enqueue_preview(self, path, xref, target, rotation, token, priority):
         # A crop change or page turn does not change the source stream. Reuse
         # a cached encoding for this (path, xref, target) with no re-encode.
+        import time
+        from krop.activitylog import log_preview
+        t0 = time.perf_counter()
+        im = self._find_image(xref)
+        if im is not None:
+            page = int(im.get("page") or 1)
+        else:
+            page = int(self._follow_page or 1)
         try:
             from krop.pdfimage import cached_encoded
             enc = cached_encoded(path, xref, target)
@@ -1093,17 +1101,18 @@ class AnalysisPanel(QDockWidget):
                     path, int(xref), target, enc, token,
                     int(rotation or 0), rendered=None))
                 reason = getattr(viewer, "_preview_refusal", None)
-            self._log_p0("preview xref %s %s cache hit, reused (no re-encode)%s" % (
-                xref, str(target).replace("-", ""),
-                "" if ok else (": %s" % (reason or "not drawn"))), None)
+            ms = (time.perf_counter() - t0) * 1000.0
+            log_preview("cache hit", page, xref, target, ms, "reused (no re-encode)")
+            if not ok:
+                log_preview("skip", page, xref, target, ms, reason or "not drawn")
             if ok:
                 watch = getattr(self, "_watch", None)
                 if watch and watch[2] == token:
                     self._preview_timer.stop()
             return
         if self._preview_already_running(xref, target, rotation):
-            self._log_p0("preview xref %s %s skipped: already in flight" % (
-                xref, str(target).replace("-", "")), None)
+            ms = (time.perf_counter() - t0) * 1000.0
+            log_preview("skip", page, xref, target, ms, "already in flight")
             return
         im = self._find_image(xref)
         if im is not None:

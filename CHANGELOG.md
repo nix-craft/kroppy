@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-02
 
+- **Fix:** Every preview install, draw, skip, and cache hit is now written to the run log at info, with the page, xref, target, and time in milliseconds. Choosing a Target for all images still installs and draws the cached preview on the page on screen; that path is now logged too. Earlier, a ready preview was applied silently, so the log had no "preview" lines.
+
 - **Fix:** After a hard crop, Save no longer throws away a cached 1-bit, gray, or indexed encoding and starts over from the original image. It crops the already-thresholded bitmap to the new box and only re-does the final JBIG2, CCITT, or Flate step. The log records "reused (cropped cached bitmap)" with the time per image. JPEG and other encodings that cannot be cropped this way are still re-encoded.
 
 - **Feature:** The option to recover and view crop boxes when opening a kroppy-saved PDF is also on the Advanced tab, so it can be changed when the system file dialog is used. It is the same setting as the checkbox on kroppy's own Open dialog, and the two stay in sync.

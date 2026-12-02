@@ -393,3 +393,72 @@ def test_stale_token_same_pick_is_installed_not_called_newer_pick():
     assert v.install_preview("/tmp/x.pdf", 10, "jbig2", enc, token=1) is False
     assert v._preview_refusal == "superseded"
     assert v._ready_streams[(10, "jbig2")] is enc
+
+
+def test_preview_plan_logs_cache_hit_install_and_draw(monkeypatch):
+    """setPreviewPlan must log cache hit, install, and draw at info, with page/xref/target/ms."""
+    from krop.vieweritem import ViewerItem
+    from krop import pdfimage
+
+    lines = []
+    monkeypatch.setattr("krop.activitylog.log", lambda kind, msg: lines.append("%s %s" % (kind, msg)))
+    monkeypatch.setattr(pdfimage, "cached_encoded", lambda *a, **k: {"data": b"jbig2"})
+
+    class Fake(object):
+        setPreviewPlan = ViewerItem.setPreviewPlan
+        _hydrate_ready_streams = ViewerItem._hydrate_ready_streams
+        currentPageIndex = 0
+        _ready_streams = {}
+        _preview_cache = {}
+        _images = []
+        _preview_doc = None
+        _preview_choices = ()
+
+        def _apply_ready_streams(self):
+            return True
+
+        def update(self):
+            return
+
+    v = Fake()
+    v.setPreviewPlan("/tmp/x.pdf", [{"xref": 20, "target": "jbig2"}], 0)
+    text = "\n".join(lines)
+    assert "PREVIEW cache hit page=1 xref=20 target=jbig2" in text
+    assert "time=" in text and "ms" in text
+    assert "PREVIEW install page=1 xref=20 target=jbig2" in text
+    assert "PREVIEW draw page=1 xref=20 target=jbig2" in text
+    assert v._preview_cache[(20, "jbig2", 0)] is True
+
+
+def test_install_preview_logs_skip_when_not_on_page(monkeypatch):
+    from krop.vieweritem import ViewerItem
+
+    lines = []
+    monkeypatch.setattr("krop.activitylog.log", lambda kind, msg: lines.append("%s %s" % (kind, msg)))
+
+    class Fake(object):
+        _same_preview_pick = ViewerItem._same_preview_pick
+        install_preview = ViewerItem.install_preview
+        _preview_tokens = {}
+        _preview_plan = [{"xref": 5, "target": "jbig2"}]
+        _preview_path = "/tmp/x.pdf"
+        _ready_streams = {}
+        _preview_cache = {}
+        _images = []
+        _busy_xref = None
+        currentPageIndex = 2
+
+        def _apply_ready_streams(self):
+            return True
+
+        def update(self):
+            return
+
+        def clearBusy(self):
+            return
+
+    v = Fake()
+    assert v.install_preview("/tmp/x.pdf", 7, "jbig2", {"data": b"x"}, token=1) is False
+    text = "\n".join(lines)
+    assert "PREVIEW skip page=3 xref=7 target=jbig2" in text
+    assert "not-on-page" in text
