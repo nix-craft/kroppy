@@ -14,7 +14,7 @@ the Free Software Foundation; either version 3 of the License, or
 """
 
 import sys
-from os.path import exists, splitext
+from os.path import abspath, basename, exists, expanduser, splitext
 from shutil import which
 
 from krop.qt import *
@@ -810,8 +810,12 @@ class MainWindow(QMainWindow):
         # file names
         inputFileName = self.fileName
         outputFileName = self.ui.editFile.text()
-        log("SAVE", "output %s hard-crop=%s ghostscript=%s" % (
-            outputFileName, self.ui.checkHardCrop.isChecked(),
+        if outputFileName:
+            outputFileName = abspath(expanduser(outputFileName))
+        log("SAVE", 'output name="%s" path="%s" hard-crop=%s ghostscript=%s' % (
+            basename(outputFileName) if outputFileName else "",
+            outputFileName or "",
+            self.ui.checkHardCrop.isChecked(),
             self.ui.checkGhostscript.isChecked()))
 
         # which pages
@@ -866,7 +870,7 @@ class MainWindow(QMainWindow):
             apply_at_save(self, outputFileName, source_pages=list(pages))
             self._saveStep(progress, self.tr("Done"), 100)
             from krop.activitylog import note_clean_save
-            note_clean_save()
+            note_clean_save(outputFileName)
             self._closeSaveProgress(progress)
             QApplication.restoreOverrideCursor()
         except PdfEncryptedError as err:

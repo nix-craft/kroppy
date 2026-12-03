@@ -333,9 +333,27 @@ def log_where():
     return _log_where
 
 
-def note_clean_save():
-    """A save finished. The log stays open until close or a different file."""
-    log("SAVE", "finished; log kept until close or a new file")
+def _abs_output(output_path):
+    """Return (file name, absolute path) for a saved PDF, or ("", "") if empty."""
+    if not output_path:
+        return "", ""
+    path = os.path.abspath(os.path.expanduser(str(output_path)))
+    return os.path.basename(path), path
+
+
+def note_clean_save(output_path=None):
+    """A save finished. The log stays open until close or a different file.
+
+    When output_path is given, the line includes the file name and the full
+    absolute path, so both the run log and the Log panel show where the
+    file was written.
+    """
+    name, path = _abs_output(output_path)
+    if path:
+        log("SAVE", 'done name="%s" path="%s"; log kept until close or a new file' % (
+            name, path))
+    else:
+        log("SAVE", "finished; log kept until close or a new file")
 
 
 def _prompt_wanted():

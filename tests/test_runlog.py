@@ -45,6 +45,8 @@ def test_go_writes_log_beside_input(tmp_path):
     assert "time " in text
     assert "OPEN" in text and "scan.pdf" in text
     assert "SAVE" in text
+    assert 'done name="out.pdf"' in text
+    assert 'path="%s"' % os.path.abspath(str(out)) in text
     assert "PAGE" in text and "MediaBox" in text
     # one session header (several SESSION lines), then a second run appends another
     assert text.count("SESSION kroppy") == 1
@@ -351,6 +353,8 @@ def test_clean_save_keeps_log_and_session(tmp_path):
         activitylog._stopped = False
         activitylog._prompt_delete = False
         activitylog._cli_keep = None
+        activitylog._location = "beside"
+        activitylog._cli_location = None
         activitylog._switch_log(str(path))
         activitylog.log("OPEN", "page.pdf")
         activitylog.note_clean_save()
@@ -364,6 +368,46 @@ def test_clean_save_keeps_log_and_session(tmp_path):
         # Same path again must not write a second header.
         activitylog.attach_input(str(tmp_path / "page.pdf"))
         assert path.read_text().count("SESSION kroppy") == 1
+    finally:
+        if activitylog._f is not None and activitylog._f is not held:
+            activitylog._f.close()
+        activitylog._f = held
+        _reset_log(activitylog, snap)
+        activitylog._f = held
+
+
+def test_save_log_includes_output_name_and_absolute_path(tmp_path):
+    """note_clean_save records the output file name and a full absolute path."""
+    from krop import activitylog
+    snap = _snap_log(activitylog)
+    held = _isolate_log(activitylog)
+    log = tmp_path / "page.kroppy.log"
+    dest_dir = tmp_path / "exports"
+    dest_dir.mkdir()
+    # A relative path must be expanded to an absolute path in the log line.
+    relative = os.path.join(os.path.relpath(str(dest_dir), os.getcwd()), "Choir Score.pdf")
+    abs_path = os.path.abspath(relative)
+    try:
+        activitylog._mode = "auto"
+        activitylog._policy = "on-error"
+        activitylog._errors = False
+        activitylog._stopped = False
+        activitylog._prompt_delete = False
+        activitylog._cli_keep = None
+        activitylog._location = "beside"
+        activitylog._cli_location = None
+        activitylog._switch_log(str(log))
+        activitylog.note_clean_save(relative)
+        text = log.read_text()
+        assert 'SAVE' in text
+        assert 'done name="Choir Score.pdf"' in text
+        assert 'path="%s"' % abs_path in text
+        assert os.path.isabs(abs_path)
+        assert "log kept until close or a new file" in text
+        # No path still logs a finish line, so older callers keep working.
+        activitylog.note_clean_save()
+        text = log.read_text()
+        assert "finished; log kept until close or a new file" in text
     finally:
         if activitylog._f is not None and activitylog._f is not held:
             activitylog._f.close()

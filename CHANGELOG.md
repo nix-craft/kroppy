@@ -2,6 +2,10 @@
 
 This list covers kroppy's additions since the fork of krop 0.7. Entries are in reverse chronological order, newest first, each tagged Feature or Fix.
 
+## 2026-12-03
+
+- **Fix:** A successful Save now records the output file name and its full absolute path in the run log, and in the Log panel, for example: SAVE done name="X.pdf" path="/Users/nick/Downloads/X.pdf".
+
 ## 2026-12-02
 
 - **Fix:** The Log panel now starts scrolled to the newest line, and in follow mode, whenever it is shown: at startup if it was left open, when you choose View → Log, after a filter change or Clear view, and when the dock is hidden and then shown again (including lines that arrived while it was hidden).
