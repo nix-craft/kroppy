@@ -68,6 +68,69 @@ def test_redact_removes_text_in_copy_only(tmp_path):
     assert "plain line" in pymupdf.open(out)[0].get_text()
     assert open(src, "rb").read() == before
     assert find_matches(src, "SECRET")["count"] == 3
+    t0 = pymupdf.open(out)[0].get_text()
+    assert "Hello" in t0 and "world" in t0 and "plain line" in t0
+    assert "SECRET" not in t0
+
+
+def _char_keys(path):
+    """(page, char, origin-x, origin-y) for every text character."""
+    keys = []
+    doc = pymupdf.open(path)
+    for i, page in enumerate(doc):
+        d = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE)
+        for b in d["blocks"]:
+            if b.get("type") != 0:
+                continue
+            for ln in b["lines"]:
+                for sp in ln["spans"]:
+                    for ch in sp["chars"]:
+                        ox, oy = ch.get("origin") or (
+                            (ch["bbox"][0] + ch["bbox"][2]) / 2,
+                            (ch["bbox"][1] + ch["bbox"][3]) / 2)
+                        keys.append((i, ch["c"], round(ox, 1), round(oy, 1)))
+    doc.close()
+    return keys
+
+
+def test_delete_does_not_remove_text_below_a_match(tmp_path):
+    """A match box must not take glyphs whose font bbox overlaps the line below."""
+    from krop.regexstrip import find_matches, redact_file, find_page_hits, compile_pattern
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 200), "keep TARGET keep", fontsize=11)
+    page.insert_text((72, 211), "LINE BELOW MUST STAY", fontsize=11)
+    page.insert_text((80, 155), "NOTE", fontsize=72)
+    src = str(tmp_path / "overlap.pdf")
+    doc.save(src)
+    doc.close()
+    before = _char_keys(src)
+    live = pymupdf.open(src)
+    hits = find_page_hits(live[0], compile_pattern("TARGET"), False)
+    live.close()
+    assert hits and hits[0]["text"] == "TARGET"
+    # Drop only the TARGET letters on that line, by sequence, not by a
+    # padded box (the next character's origin sits on the box edge).
+    start, end = hits[0]["start"], hits[0]["end"]
+    line_keys = [k for k in before if k[0] == 0 and k[3] == 200.0]
+    drop = set((k[2], k[3]) for k in line_keys[start:end])
+    expected = [k for k in before if (k[2], k[3]) not in drop]
+    out = str(tmp_path / "overlap-out.pdf")
+    shutil.copyfile(src, out)
+    res = redact_file(out, "TARGET", whole_line=False)
+    assert res["areas"] == 1
+    assert find_matches(out, "TARGET")["count"] == 0
+    text = pymupdf.open(out)[0].get_text()
+    assert "LINE BELOW MUST STAY" in text
+    assert "NOTE" in text
+    assert "keep" in text
+    after = _char_keys(out)
+    assert after == expected
+    found = find_matches(src, "TARGET", whole_line=False)
+    det = found["hits"][0][0]
+    assert det["text"] == "TARGET"
+    assert det["ops"] and "TARGET" in det["ops"][0]["text"]
+    assert res.get("log") and res["log"][0]["removed"] == "TARGET"
 
 
 def test_flatten_to_black_keeps_white(tmp_path):

@@ -381,6 +381,15 @@ def run_find(win):
     log("REGEX", "find pattern=%r mode=%s ignore_case=%s matches=%d pages=%d time=%.0fms" % (
         pattern, _mode_label(whole), ignore, count, npages,
         (time.perf_counter() - t0) * 1000.0))
+    for pi, details in (res.get("hits") or {}).items():
+        for det in details:
+            box = det.get("box") or ()
+            box_s = "[%.2f,%.2f,%.2f,%.2f]" % tuple(box) if len(box) == 4 else "[]"
+            log("REGEX", "find page=%d box=%s text=%r" % (pi + 1, box_s, det.get("text")))
+            for op in det.get("ops") or []:
+                log("REGEX", "find op page=%d %s font=%s size=%s xy=(%.2f,%.2f) text=%r" % (
+                    pi + 1, op.get("op"), op.get("font"), op.get("size"),
+                    op.get("x") or 0, op.get("y") or 0, op.get("text")))
     sync_text_actions(win)
 
 
@@ -452,6 +461,16 @@ def run_delete(win):
             pages, "page" if pages == 1 else "pages"))
     log("REGEX", "delete scope=selection pages=%d count=%d wall=%.0fms" % (
         pages, n, wall))
+    for rec in res.get("log") or []:
+        pg = int(rec.get("page") or 0) + 1
+        if rec.get("error"):
+            log("REGEX", "delete page=%d error=%s text=%r" % (pg, rec["error"], rec.get("text")))
+            continue
+        box = rec.get("box") or ()
+        box_s = "[%.2f,%.2f,%.2f,%.2f]" % tuple(box) if len(box) == 4 else "[]"
+        log("REGEX", "delete page=%d op=%s font=%s removed=%r kept=%r box=%s rewrite=TJ(%.3f) before=%r" % (
+            pg, rec.get("op"), rec.get("font"), rec.get("removed"), rec.get("kept"),
+            box_s, rec.get("tj") or 0, rec.get("before")))
     sync_text_actions(win)
 
 
