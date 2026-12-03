@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-03
 
+- **Fix:** The Log panel now scrolls to the newest line and follows new entries whenever it is shown, including View → Log, the shortcut, and a dock restored at startup. The earlier pass often ran while the scrollbar still had no range, then a later range update left the view at the top and turned follow off. It now also scrolls when the scrollbar range is set, and after the dock is laid out.
+
 - **Fix:** Delete matches now removes only the selected characters, by rewriting the PDF text operators (Tj/TJ), instead of using a redaction box. A redaction box also deleted any other glyph whose font bounding box overlapped the selection, which could take a line of text or music below the match. The rest of the line stays in place. The same change is in pdf-regex-strip. Find logs each selection box and the text operator that produced it; Delete logs the operator, the removed and kept text, and the box.
 
 - **Fix:** A successful Save now records the output file name and its full absolute path in the run log, and in the Log panel, for example: SAVE done name="X.pdf" path="/Users/nick/Downloads/X.pdf".

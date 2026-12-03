@@ -211,6 +211,8 @@ def test_log_panel_settings_and_layout(qapp):
     qapp.processEvents()
 
 def _settle(qapp):
+    # The panel defers scroll-to-end across two zero-delay timers after show.
+    qapp.processEvents()
     qapp.processEvents()
     qapp.processEvents()
 
@@ -232,10 +234,12 @@ def test_log_panel_starts_and_reshows_scrolled_to_end(qapp):
         panel._on_log_line("start %03d filler filler filler\n" % i)
     _flush(panel, qapp)
     _settle(qapp)
-    if panel.editLog.verticalScrollBar().maximum() <= 0:
+    bar = panel.editLog.verticalScrollBar()
+    if bar.maximum() <= 0:
         w.close()
         qapp.processEvents()
         pytest.skip("offscreen log view did not become scrollable")
+    assert bar.value() == bar.maximum()
     assert panel.at_bottom()
     assert panel.is_following()
 
@@ -249,9 +253,21 @@ def test_log_panel_starts_and_reshows_scrolled_to_end(qapp):
     w.actionLog.setChecked(True)
     _settle(qapp)
     assert panel.isVisible()
+    bar = panel.editLog.verticalScrollBar()
+    assert bar.value() == bar.maximum()
     assert panel.at_bottom()
     assert panel.is_following()
     assert "later 039" in panel.visible_text()
+
+    # Further appends while following stay pinned to the newest line.
+    for i in range(20):
+        panel._on_log_line("more %03d filler filler filler\n" % i)
+    _flush(panel, qapp)
+    _settle(qapp)
+    bar = panel.editLog.verticalScrollBar()
+    assert bar.value() == bar.maximum()
+    assert panel.is_following()
+    assert "more 019" in panel.visible_text()
 
     # Scrolling up pauses follow; a filter change jumps back to the end.
     bar = panel.editLog.verticalScrollBar()

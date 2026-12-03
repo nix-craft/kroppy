@@ -120,6 +120,11 @@ class LogPanel(QDockWidget):
         self._pending_lock = __import__("threading").Lock()
         self._follow = True
         self._filter = ""
+        self._scrolling = False
+        # Ignore valueChanged until after the dock has a real layout; otherwise
+        # a 0-range scrollbar, then a later jump of the range, looks like the
+        # user scrolled up and follow is turned off.
+        self._opening = False
 
         self._timer = QTimer(self)
         self._timer.setInterval(_FLUSH_MS)
@@ -135,6 +140,7 @@ class LogPanel(QDockWidget):
         self.btnClear.clicked.connect(self.clear_view)
         self.btnCopy.clicked.connect(self.copy_view)
         self.editLog.verticalScrollBar().valueChanged.connect(self._on_scroll)
+        self.editLog.verticalScrollBar().rangeChanged.connect(self._on_range_changed)
         self.destroyed.connect(self._detach)
 
         self.visibilityChanged.connect(self._on_visibility)
@@ -177,7 +183,19 @@ class LogPanel(QDockWidget):
             self._timer.start()
 
     def _on_scroll(self, *_args):
+        if self._scrolling or self._opening:
+            return
+        bar = self.editLog.verticalScrollBar()
+        # A hidden or un-laid-out view reports maximum 0; that is not a pause.
+        if bar.maximum() <= 0 or not self.isVisible():
+            return
         self._follow = self.at_bottom()
+
+    def _on_range_changed(self, *_args):
+        # The range often becomes real only after the dock is shown and laid
+        # out. If we are following, jump to the new maximum.
+        if self._follow or self._opening:
+            self._scroll_to_end()
 
     def at_bottom(self):
         bar = self.editLog.verticalScrollBar()
@@ -190,6 +208,11 @@ class LogPanel(QDockWidget):
         QDockWidget.showEvent(self, event)
         self.scroll_to_newest()
 
+    def resizeEvent(self, event):
+        QDockWidget.resizeEvent(self, event)
+        if (self._follow or self._opening) and self.isVisible():
+            self._scroll_to_end()
+
     def _on_visibility(self, visible):
         if visible:
             self.scroll_to_newest()
@@ -197,9 +220,21 @@ class LogPanel(QDockWidget):
     def scroll_to_newest(self):
         """Jump to the newest line and resume follow mode."""
         self._follow = True
+        self._opening = True
         self._scroll_to_end()
         # Layout may still be settling (first show, or a dock just un-hidden).
-        QTimer.singleShot(0, self._scroll_to_end)
+        # One deferred pass is not always enough on macOS, so do two.
+        QTimer.singleShot(0, self._finish_open_scroll)
+
+    def _finish_open_scroll(self):
+        self._follow = True
+        self._scroll_to_end()
+        QTimer.singleShot(0, self._release_open_scroll)
+
+    def _release_open_scroll(self):
+        self._follow = True
+        self._scroll_to_end()
+        self._opening = False
 
     def _on_filter_changed(self, text):
         self._filter = (text or "").casefold()
@@ -227,11 +262,22 @@ class LogPanel(QDockWidget):
 
     def _scroll_to_end(self):
         bar = self.editLog.verticalScrollBar()
+        self._scrolling = True
         bar.blockSignals(True)
         try:
+            # Move the cursor too, so QPlainTextEdit's own follow-the-end
+            # path agrees with the scrollbar.
+            cursor = self.editLog.textCursor()
+            try:
+                end = QTextCursor.MoveOperation.End
+            except AttributeError:
+                end = QTextCursor.End
+            cursor.movePosition(end)
+            self.editLog.setTextCursor(cursor)
             bar.setValue(bar.maximum())
         finally:
             bar.blockSignals(False)
+            self._scrolling = False
         self._follow = True
 
     def _flush(self):
@@ -251,10 +297,14 @@ class LogPanel(QDockWidget):
         if added:
             text = "\n".join(added)
             current = self.editLog.toPlainText()
-            if current:
-                self.editLog.appendPlainText(text)
-            else:
-                self.editLog.setPlainText(text)
+            bar.blockSignals(True)
+            try:
+                if current:
+                    self.editLog.appendPlainText(text)
+                else:
+                    self.editLog.setPlainText(text)
+            finally:
+                bar.blockSignals(False)
         if follow:
             self._scroll_to_end()
         else:
