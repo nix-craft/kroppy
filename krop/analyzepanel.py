@@ -14,6 +14,7 @@ try:
 except Exception:
     _XREF = 257
 _PAGES = _XREF + 1
+_STATUS_KEY = _PAGES + 1   # (state, label) last shown in the Status column
 STATUS_COL = 6
 STATUS_QUEUED = "… queued"
 STATUS_ANALYZING = "⏳ analyzing"
@@ -142,6 +143,11 @@ except AttributeError:
     _ROWS = QAbstractItemView.SelectRows
     _FOCUS = Qt.StrongFocus
 
+
+# Trees with this many page rows refresh whole-tree layout at most every
+# BIG_TREE_DELAY_MS instead of on every arriving page result.
+BIG_TREE_ROWS = 200
+BIG_TREE_DELAY_MS = 400
 
 class AnalyzeJob(QThread):
     counted = pyqtSignal(int)
@@ -704,10 +710,25 @@ class AnalysisPanel(QDockWidget):
             combo.setMinimumWidth(160)
             layout.addWidget(combo, 0)
         self.tree.setItemWidget(child, 0, host)
+        self._widen_child_host(child, host)
         self._widen_child_rows()
+
+    def _widen_child_host(self, child, host):
+        """Size one new spanned row now; the whole-tree pass may be throttled."""
+        tree = self.tree
+        viewport = tree.viewport()
+        view_w = viewport.width() if viewport is not None else tree.width()
+        # Child rows sit one indentation in; visualItemRect is O(rows) here.
+        left = tree.indentation()
+        width = max(80, view_w - int(left) - 2)
+        if host.width() != width:
+            host.setFixedWidth(width)
 
     def _widen_child_rows(self):
         """Spanned item widgets otherwise stay as wide as column 0 (the page number)."""
+        self._throttled("widen", self._widen_child_rows_now)
+
+    def _widen_child_rows_now(self):
         tree = getattr(self, "tree", None)
         if tree is None:
             return
@@ -733,20 +754,72 @@ class AnalysisPanel(QDockWidget):
                     hint.setHeight(24)
                 child.setSizeHint(0, hint)
 
+    def _throttled(self, name, fn, delay_ms=BIG_TREE_DELAY_MS):
+        """Run fn now on small trees; on big ones at most once per delay_ms.
+
+        Whole-tree passes (column fit, status refresh) cost O(rows), and page
+        results arrive one by one, so running them per result is O(rows^2) on
+        the GUI thread and freezes the window on files with a thousand pages.
+        A skipped call is not lost: a timer runs fn once the delay is over.
+        """
+        tree = getattr(self, "tree", None)
+        if tree is None or tree.topLevelItemCount() < BIG_TREE_ROWS:
+            fn()
+            return
+        pending = getattr(self, "_throttle_pending", None)
+        if pending is None:
+            pending = self._throttle_pending = set()
+        last = getattr(self, "_throttle_last", None)
+        if last is None:
+            last = self._throttle_last = {}
+        if name in pending:
+            return
+        wait = delay_ms / 1000.0 - (time.monotonic() - last.get(name, 0.0))
+        if wait <= 0:
+            last[name] = time.monotonic()
+            fn()
+            return
+        pending.add(name)
+
+        def later():
+            pending.discard(name)
+            last[name] = time.monotonic()
+            try:
+                fn()
+            except Exception:
+                # A slot exception is fatal in PyQt and aborts the process.
+                return
+        QTimer.singleShot(int(wait * 1000) + 1, later)
+
+    def _text_width(self, fm, text):
+        """Font-metric width of text, cached per font (the same labels repeat on every row)."""
+        key = fm.height(), fm.averageCharWidth()
+        cache = getattr(self, "_text_widths", None)
+        if cache is None or cache[0] != key:
+            cache = self._text_widths = (key, {})
+        widths = cache[1]
+        w = widths.get(text)
+        if w is None:
+            try:
+                w = fm.horizontalAdvance(text)
+            except AttributeError:
+                w = fm.width(text)
+            if len(widths) > 50000:
+                widths.clear()
+            widths[text] = w
+        return w
+
     def _content_min_width(self, col):
         """Narrowest width that shows this column's longest text, from font metrics."""
         tree = self.tree
         fm = tree.fontMetrics()
 
         def width(text):
-            try:
-                return fm.horizontalAdvance(text)
-            except AttributeError:
-                return fm.width(text)
+            return self._text_width(fm, text)
 
-        texts = [tree.topLevelItem(i).text(col) for i in range(tree.topLevelItemCount())]
+        texts = set(tree.topLevelItem(i).text(col) for i in range(tree.topLevelItemCount()))
         if col == STATUS_COL:
-            texts.extend(_STATUS_LABELS.values())
+            texts.update(_STATUS_LABELS.values())
         widest = max([width(t) for t in texts] or [0])
         header = tree.headerItem()
         if header is not None:
@@ -766,7 +839,17 @@ class AnalysisPanel(QDockWidget):
         return int(widest + pad)
 
     def _content_minimums(self):
-        return dict((col, self._content_min_width(col)) for col in range(self.tree.columnCount()))
+        tree = self.tree
+        rows = tree.topLevelItemCount()
+        cached = getattr(self, "_minimums_cache", None)
+        now = time.monotonic()
+        # One column fit asks several times; on big trees reuse the answer briefly.
+        if (rows >= BIG_TREE_ROWS and cached is not None and cached[0] == rows
+                and now - cached[1] < 0.25):
+            return dict(cached[2])
+        out = dict((col, self._content_min_width(col)) for col in range(tree.columnCount()))
+        self._minimums_cache = (rows, now, out)
+        return dict(out)
 
     def needed_width(self):
         """Dock width that shows every column at its content minimum, with tree and dock chrome."""
@@ -896,6 +979,9 @@ class AnalysisPanel(QDockWidget):
 
     def _fit_content_columns(self):
         """Grow every column to at least the width of its longest text, and widen the dock to match."""
+        self._throttled("fit", self._fit_content_columns_now)
+
+    def _fit_content_columns_now(self):
         tree = getattr(self, "tree", None)
         if tree is None or tree.columnCount() <= STATUS_COL:
             return
@@ -1911,11 +1997,21 @@ class AnalysisPanel(QDockWidget):
         try:
             self.tree.clear()
             self.summary.setText("Analyzing… 0/%d" % count)
+            # One batch insert with repaints off: per-row inserts were the slow part.
+            rows = []
+            index = {}
             for number in range(1, int(count) + 1):
                 row = QTreeWidgetItem([str(number), "", "", "", "", "", ""])
                 row.setData(0, _USER, number)
                 self._set_page_status(row, "queued")
-                self.tree.addTopLevelItem(row)
+                rows.append(row)
+                index[number] = row
+            self.tree.setUpdatesEnabled(False)
+            try:
+                self.tree.addTopLevelItems(rows)
+            finally:
+                self.tree.setUpdatesEnabled(True)
+            self._row_index = index
         finally:
             self._selecting = False
         self._fit_content_columns()
@@ -1986,12 +2082,14 @@ class AnalysisPanel(QDockWidget):
             if row is None:
                 row = QTreeWidgetItem(["", "", "", "", "", "", ""])
                 row.setData(0, _USER, page["page"])
+                self._fill_row_texts(row, page)   # before insert: no view updates
                 self.tree.addTopLevelItem(row)
             self._fill_row(row, page)
             self._arrived = getattr(self, "_arrived", 0) + 1
         finally:
             self._selecting = False
-        self._select_followed()
+        # Following scrolls the tree, which forces a full relayout of every row.
+        self._throttled("follow", self._select_followed)
         self.preview_changed.emit()
         for im in page.get("images") or []:
             self._queue_ladder(im)
@@ -2000,42 +2098,52 @@ class AnalysisPanel(QDockWidget):
         self._refresh_progress()
         self._update_bulk_status()
 
-    def _fill_row(self, row, page):
+    def _fill_row_texts(self, row, page):
+        """Page row cells. Unchanged cells are not set again: on a tree with
+        thousands of rows every setText costs QTreeView an O(rows) lookup."""
         images = page.get("images") or []
         count = page.get("image_count")
         if count is None:
             count = len(images)
-        row.setText(0, str(page["page"]))
         # Cheap first pass only knows the stored colorspace. Leave the page
         # label and Target blank until a full analysis has actually chosen them.
-        if page.get("scan") == "cheap":
-            row.setText(1, "")
-            row.setText(2, "")
-            row.setToolTip(2, "")
-        else:
-            row.setText(1, page.get("label") or "")
-            row.setText(2, page.get("target") or "")
-            row.setToolTip(2, _page_target_tip(page))
-        row.setText(3, str(count))
-        row.setText(4, str(page.get("blocker_count") or 0))
-        row.setText(5, _size_text(page.get("image_bytes"), page.get("image_est"), page.get("savings_pct")))
-        while row.childCount():
-            row.removeChild(row.child(0))
+        cheap = page.get("scan") == "cheap"
+        cells = [
+            str(page["page"]),
+            "" if cheap else (page.get("label") or ""),
+            "" if cheap else (page.get("target") or ""),
+            str(count),
+            str(page.get("blocker_count") or 0),
+            _size_text(page.get("image_bytes"), page.get("image_est"), page.get("savings_pct")),
+        ]
+        for col, text in enumerate(cells):
+            if row.text(col) != text:
+                row.setText(col, text)
+        tip = "" if cheap else _page_target_tip(page)
+        if row.toolTip(2) != tip:
+            row.setToolTip(2, tip)
+
+    def _fill_row(self, row, page):
+        images = page.get("images") or []
+        self._fill_row_texts(row, page)
+        # Build the child rows detached and insert them in one call: each
+        # insert into a big tree costs the view a relayout.
+        children = []
+        hosts = []
         for im in images:
             child = QTreeWidgetItem(["", "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
             child.setData(0, _XREF, im.get("xref"))
             child.setData(0, _PAGES, _page_list(im.get("pages"), page["page"]))
             self._paint_image(child, im)
-            row.addChild(child)
-            self._install_combo(child, im)
+            children.append(child)
+            hosts.append((child, None, im))
         if not images:
             from krop.analyze import NO_IMAGES_NOTE
             child = QTreeWidgetItem(["", NO_IMAGES_NOTE, "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
-            row.addChild(child)
-            self._host_child_row(child, NO_IMAGES_NOTE)
-            row.setExpanded(True)
+            children.append(child)
+            hosts.append((child, NO_IMAGES_NOTE, None))
         for blocker in page.get("blockers") or []:
             child = QTreeWidgetItem(["", blocker["text"], "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
@@ -2043,13 +2151,24 @@ class AnalysisPanel(QDockWidget):
             if xref:
                 child.setData(0, _XREF, xref)
                 child.setData(0, _PAGES, _page_list(None, page["page"]))
-            row.addChild(child)
-            self._host_child_row(child, blocker["text"])
+            children.append(child)
+            hosts.append((child, blocker["text"], None))
         for note in page.get("notes") or []:
             child = QTreeWidgetItem(["", note, "", "", "", "", ""])
             child.setData(0, _USER, page["page"])
-            row.addChild(child)
-            self._host_child_row(child, note)
+            children.append(child)
+            hosts.append((child, note, None))
+        if row.childCount():
+            row.takeChildren()
+        if children:
+            row.addChildren(children)
+        for child, text, im in hosts:
+            if im is not None:
+                self._install_combo(child, im)
+            else:
+                self._host_child_row(child, text)
+        if not images:
+            row.setExpanded(True)
         # Status is filled in by _refresh_page_status once we know whether
         # this was only a cheap first pass or a finished full analysis.
         self._fit_content_columns()
@@ -2622,12 +2741,13 @@ class AnalysisPanel(QDockWidget):
                 return False
         return True
 
-    def _status_for_page(self, page):
+    def _status_for_page(self, page, states=None):
         rec = (self._pages or {}).get(int(page))
         sched = getattr(self, "_scheduler", None)
         state = None
-        if sched is not None and sched.page_count > 0:
+        if states is None and sched is not None and sched.page_count > 0:
             states = sched.page_scan_states()
+        if states is not None:
             index = int(page) - 1
             if 0 <= index < len(states):
                 state = states[index]
@@ -2657,6 +2777,12 @@ class AnalysisPanel(QDockWidget):
 
     def _set_page_status(self, row, state, text=None):
         label = text or _STATUS_LABELS.get(state, STATUS_QUEUED)
+        key = "%s\n%s" % (state, label)
+        if row.data(STATUS_COL, _STATUS_KEY) == key:
+            # Every setData repaints and relayouts; a whole-tree refresh on a
+            # big file must only touch rows whose status changed.
+            return
+        row.setData(STATUS_COL, _STATUS_KEY, key)
         row.setText(STATUS_COL, label)
         try:
             role = Qt.ItemDataRole.ForegroundRole
@@ -2668,21 +2794,44 @@ class AnalysisPanel(QDockWidget):
         row.setToolTip(STATUS_COL, label)
 
     def _refresh_page_status(self):
+        self._throttled("status", self._refresh_page_status_now)
+
+    def _refresh_page_status_now(self):
+        sched = getattr(self, "_scheduler", None)
+        states = None
+        if sched is not None and sched.page_count > 0:
+            states = sched.page_scan_states()   # once, not once per row
         for i in range(self.tree.topLevelItemCount()):
             row = self.tree.topLevelItem(i)
             page = self._page_of(row)
             if not page:
                 continue
-            state, text = self._status_for_page(page)
+            state, text = self._status_for_page(page, states=states)
             self._set_page_status(row, state, text)
         self._fit_content_columns()
 
     def _row_for_page(self, page):
+        # Indexed: a linear search per arriving page was O(pages^2) on big files.
+        rows = getattr(self, "_row_index", None)
+        item = rows.get(page) if rows else None
+        if item is not None:
+            try:
+                if (item.treeWidget() is self.tree and item.parent() is None
+                        and item.data(0, _USER) == page):
+                    return item
+            except RuntimeError:
+                pass
+        found = None
+        rows = {}
         for i in range(self.tree.topLevelItemCount()):
-            item = self.tree.topLevelItem(i)
-            if item.data(0, _USER) == page:
-                return item
-        return None
+            it = self.tree.topLevelItem(i)
+            key = it.data(0, _USER)
+            if key is not None and key not in rows:
+                rows[key] = it
+            if found is None and key == page:
+                found = it
+        self._row_index = rows
+        return found
 
     def _page_of(self, item):
         if item is None:
