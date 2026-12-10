@@ -182,4 +182,107 @@ def run_page_job(job, workers=None):
     pool = _get_pool(size) if size > 1 else None
     if pool is None:
         return _call_analyze_page(path, index, threshold, cheap)
-    return pool.apply(_call_analyze_page, (path, index, threshold, cheap))
+    _note_busy(1)
+    try:
+        return pool.apply(_call_analyze_page, (path, index, threshold, cheap))
+    finally:
+        _note_busy(-1)
+
+
+# ---- Busy count, so background jobs only take idle workers ----------------
+
+_busy_lock = threading.Lock()
+_busy = 0
+
+
+def _note_busy(delta):
+    global _busy
+    with _busy_lock:
+        _busy = max(0, _busy + int(delta))
+
+
+def analysis_busy():
+    """How many page scans are running in the pool right now."""
+    with _busy_lock:
+        return _busy
+
+
+def current_pool():
+    """(pool, size) if the pool is running, else (None, 0). Never starts or resizes it."""
+    with _lock:
+        if _broken or _pool is None:
+            return None, 0
+        return _pool, _pool_size
+
+
+# ---- Color (flatten-to-black) scan chunks ---------------------------------
+
+_patched_pdf = {}
+
+
+def color_scan_pages(path, pages, keep_white=True, patches=None, pdf=None):
+    """Count colored vector ops on pages. Returns {page index: changed count}.
+
+    Opens the file on disk with pikepdf (never a copy of the whole document
+    in memory). With patches (recorded flatten edits), the counts are for the
+    patched pages, like the preview shows.
+    """
+    from krop.toblack import flatten_pdf, reports_by_page
+    import pikepdf
+    own = None
+    if pdf is None:
+        if patches:
+            key = (os.path.abspath(path), len(patches))
+            pdf = _patched_pdf.get(key)
+            if pdf is None:
+                for old in list(_patched_pdf.values()):
+                    try:
+                        old.close()
+                    except Exception:
+                        pass
+                _patched_pdf.clear()
+                pdf = pikepdf.open(path)
+                apply_patches_pikepdf(pdf, patches)
+                _patched_pdf[key] = pdf
+        elif path in _worker_docs or os.path.abspath(path) in _worker_docs:
+            pdf = _worker_docs[os.path.abspath(path)]["pdf"]
+        else:
+            pdf = own = pikepdf.open(path)
+    try:
+        reports, _tot = flatten_pdf(pdf, keep_white=keep_white, pages=list(pages),
+                                    dry_run=True)
+        by_page = reports_by_page(reports)
+        return {int(i): int((by_page.get(int(i)) or {}).get("changed") or 0)
+                for i in pages}
+    finally:
+        if own is not None:
+            try:
+                own.close()
+            except Exception:
+                pass
+
+
+def apply_patches_pikepdf(pdf, patches):
+    """Replay toblack.apply_patches edits onto a pikepdf view of the same file."""
+    import pikepdf
+    for kind, key, data in patches or []:
+        try:
+            if kind == "stream":
+                obj = pdf.get_object((int(key), 0))
+                if isinstance(obj, pikepdf.Stream):
+                    obj.write(data)
+            elif kind == "contents":
+                page = pdf.pages[int(key)]
+                page.obj.Contents = pdf.make_stream(data)
+        except Exception:
+            pass
+
+
+def _call_color_scan(path, pages, keep_white, patches):
+    if not patches:
+        # Reuse the document this worker already holds for page scans.
+        try:
+            _open_worker_docs(path)
+        except Exception:
+            pass
+    return color_scan_pages(path, pages, keep_white=keep_white, patches=patches)

@@ -23,6 +23,10 @@ HINT_TOBLACK_NO_FILE = "Open a PDF first."
 HINT_TOBLACK_NO_PAGE = "Nothing to flatten on this page: no colored vector fills or strokes."
 HINT_TOBLACK_NONE = "Nothing to flatten: no colored vector fills or strokes."
 HINT_TOBLACK_RUNNING = "Flatten is running."
+HINT_TOBLACK_SCANNING = "Scanning colors\u2026 %d/%d pages"
+HINT_TOBLACK_PAGE_SCANNING = "Scanning colors\u2026 this page is not scanned yet."
+HINT_TOBLACK_CANCELLED = "Color scan cancelled. Toggle Keep white or reopen the file to scan again."
+HINT_TOBLACK_FAILED = "Color scan failed; see the log."
 
 
 def _settings():
@@ -483,6 +487,7 @@ def _keep_white(win):
 
 def reset_toblack_state(win, inspect=False):
     """Drop applied flatten state when a new file is opened."""
+    cancel_toblack_scan(win, reason="file changed")
     win._toblack_applied = {}
     win._toblack_inspect = {}
     win._toblack_running = False
@@ -499,44 +504,189 @@ def reset_toblack_state(win, inspect=False):
         sync_toblack_actions(win)
 
 
-def refresh_toblack_inspect(win):
-    """Count remaining color ops on the document the preview is showing."""
-    win._toblack_inspect = {}
-    if not _has_file(win):
-        sync_toblack_actions(win)
-        return
-    keep = _keep_white(win)
+def cancel_toblack_scan(win, reason="cancelled"):
+    """Stop the background color scan, if any. Late results are dropped by generation."""
+    scan = getattr(win, "_toblack_scan", None)
+    win._toblack_scan = None
+    if scan is None:
+        return False
+    scan.cancel()
+    win._toblack_gen = getattr(win, "_toblack_gen", 0) + 1
+    if getattr(win, "_toblack_scan_state", "") == "running":
+        win._toblack_scan_state = "cancelled" if reason == "cancelled" else "idle"
+        log("TOBLACK", "inspect %s after %d/%d pages" % (reason, scan.done, scan.total))
+    _show_color_progress(win, None)
+    return True
+
+
+def _color_progress(win):
+    """Status-bar progress bar and cancel button for the color scan (made once)."""
+    w = getattr(win, "_color_progress_box", None)
+    if w is not None:
+        return w
     try:
-        from krop.toblack import inspect_doc, inspect_pages
-        doc = getattr(win.viewer, "_pdfdoc", None)
-        if doc is not None:
-            res = inspect_doc(doc, keep_white=keep)
-        else:
-            res = inspect_pages(win.fileName, keep_white=keep)
-        pages = {}
-        for idx, st in (res.get("pages") or {}).items():
-            pages[int(idx)] = int(st.get("changed") or 0)
-        n = win.viewer.numPages() if win.viewer is not None else 0
-        for i in range(n):
-            pages.setdefault(i, 0)
-        win._toblack_inspect = pages
-    except Exception as err:
-        log("TOBLACK", "inspect failed: %r" % err)
-        win._toblack_inspect = None
+        bar = win.statusBar()
+    except Exception:
+        return None
+    box = QWidget(win)
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(2)
+    prog = QProgressBar(box)
+    prog.setTextVisible(True)
+    prog.setFormat("Scanning colors %v/%m")
+    prog.setMinimumWidth(200)
+    prog.setMaximumHeight(18)
+    btn = QToolButton(box)
+    btn.setText("\u2715")
+    btn.setAutoRaise(True)
+    btn.setToolTip("Cancel the color scan")
+    btn.clicked.connect(lambda: (cancel_toblack_scan(win), sync_toblack_actions(win)))
+    lay.addWidget(prog)
+    lay.addWidget(btn)
+    bar.addPermanentWidget(box)
+    box.setVisible(False)
+    box.progress = prog
+    box.cancel = btn
+    win._color_progress_box = box
+    win.colorScanProgress = prog
+    win.btnColorScanCancel = btn
+    return box
+
+
+def _show_color_progress(win, done_total):
+    box = _color_progress(win) if done_total is not None else getattr(win, "_color_progress_box", None)
+    if box is None:
+        return
+    if done_total is None:
+        box.setVisible(False)
+        return
+    done, total = done_total
+    box.progress.setMaximum(max(1, int(total)))
+    box.progress.setValue(int(done))
+    box.setVisible(True)
+
+
+def refresh_toblack_inspect(win, pages=None):
+    """Count remaining color ops in the background, on the document the preview shows.
+
+    pages=None rescans every page; otherwise only those pages become unknown
+    and are rescanned. Recorded flatten edits are replayed in the scan, so the
+    counts match the preview. Never blocks the window.
+    """
+    cancel_toblack_scan(win, reason="restarted")
+    win._toblack_gen = getattr(win, "_toblack_gen", 0) + 1
+    win._toblack_override = set()
+    if not _has_file(win):
+        win._toblack_inspect = {}
+        win._toblack_scan_state = "idle"
+        sync_toblack_actions(win)
+        return None
+    viewer = win.viewer
+    count = viewer.numPages()
+    info = getattr(win, "_toblack_inspect", None)
+    if pages is None or not isinstance(info, dict):
+        win._toblack_inspect = {}
+        pages = None
+    else:
+        pages = [int(p) for p in pages if 0 <= int(p) < count]
+        for p in pages:
+            info.pop(p, None)
+        if not pages:
+            sync_toblack_actions(win)
+            return None
+    keep = _keep_white(win)
+    from krop.colorscan import ColorScan
+    gen = win._toblack_gen
+    try:
+        focus = int(viewer.currentPageIndex or 0)
+    except Exception:
+        focus = 0
+    patches = list(getattr(viewer, "_toblack_patches", None) or [])
+    scan = ColorScan(gen, win.fileName, count, keep_white=keep, focus=focus,
+                     pages=pages, patches=patches)
+    scan.chunk_done.connect(lambda g, res: _on_color_chunk(win, g, res))
+    scan.progress.connect(lambda g, d, t: _on_color_progress(win, g, d, t))
+    scan.finished.connect(lambda g, c, e: _on_color_finished(win, g, c, e))
+    win._toblack_scan = scan
+    win._toblack_scan_state = "running"
+    log("TOBLACK", "inspect start pages=%d of %d keep_white=%s patches=%d" % (
+        scan.total, count, keep, len(patches)))
+    _show_color_progress(win, (0, scan.total))
+    sync_toblack_actions(win)
+    scan.start()
+    return scan
+
+
+def _on_color_chunk(win, gen, res):
+    if gen != getattr(win, "_toblack_gen", None):
+        return
+    info = getattr(win, "_toblack_inspect", None)
+    if not isinstance(info, dict):
+        info = win._toblack_inspect = {}
+    skip = getattr(win, "_toblack_override", None) or set()
+    for idx, n in (res or {}).items():
+        if int(idx) not in skip:
+            info[int(idx)] = int(n or 0)
     sync_toblack_actions(win)
 
 
+def _on_color_progress(win, gen, done, total):
+    if gen != getattr(win, "_toblack_gen", None):
+        return
+    _show_color_progress(win, (done, total))
+
+
+def _on_color_finished(win, gen, cancelled, error):
+    if gen != getattr(win, "_toblack_gen", None):
+        return
+    scan = getattr(win, "_toblack_scan", None)
+    win._toblack_scan = None
+    _show_color_progress(win, None)
+    ms = (time.perf_counter() - scan.t0) * 1000.0 if scan is not None and scan.t0 else 0.0
+    if error:
+        win._toblack_scan_state = "failed"
+        log("TOBLACK", "inspect failed: %s" % str(error).rstrip().splitlines()[-1])
+    elif cancelled:
+        win._toblack_scan_state = "cancelled"
+    else:
+        win._toblack_scan_state = "done"
+        info = getattr(win, "_toblack_inspect", None)
+        if isinstance(info, dict):
+            n = win.viewer.numPages() if win.viewer is not None else 0
+            for i in range(n):
+                info.setdefault(i, 0)
+            colored = sum(1 for v in info.values() if v)
+        else:
+            colored = 0
+        log("TOBLACK", "inspect done pages=%d colored=%d time=%.0fms" % (
+            scan.total if scan is not None else 0, colored, ms))
+    sync_toblack_actions(win)
+
+
+def toblack_scan_running(win):
+    return getattr(win, "_toblack_scan_state", "") == "running"
+
+
 def _page_has_color(win, idx):
+    """True or False once the page is scanned, None while it is not known yet."""
     info = getattr(win, "_toblack_inspect", None)
-    if not info:
+    if info is None:
         return False
-    return int(info.get(idx, 0) or 0) > 0
+    if idx in info:
+        return int(info.get(idx, 0) or 0) > 0
+    if getattr(win, "_toblack_scan_state", "done") in ("done", "idle"):
+        return False
+    return None
 
 
 def _any_color(win):
+    """True or False once every page is scanned, None until then."""
     info = getattr(win, "_toblack_inspect", None)
-    if not info:
+    if info is None:
         return False
+    if getattr(win, "_toblack_scan_state", "done") not in ("done", "idle"):
+        return None
     return any(int(v or 0) > 0 for v in info.values())
 
 
@@ -555,8 +705,24 @@ def sync_toblack_actions(win):
             idx = int(win.viewer.currentPageIndex or 0)
         except Exception:
             idx = 0
-    can_page = (not running) and has_file and _page_has_color(win, idx)
-    can_all = (not running) and has_file and _any_color(win)
+    page_known = _page_has_color(win, idx) if has_file else False
+    all_known = _any_color(win) if has_file else False
+    can_page = bool((not running) and has_file and page_known)
+    can_all = bool((not running) and has_file and all_known)
+    scan_state = getattr(win, "_toblack_scan_state", "done")
+    scan = getattr(win, "_toblack_scan", None)
+    if scan is not None and has_file:
+        scan.set_focus(idx)
+    waiting = None
+    if has_file and not running and all_known is None:
+        if scan_state == "running" and scan is not None:
+            waiting = HINT_TOBLACK_SCANNING % (scan.done, scan.total)
+            if page_known is None:
+                waiting += " This page is not scanned yet."
+        elif scan_state == "failed":
+            waiting = HINT_TOBLACK_FAILED
+        else:
+            waiting = HINT_TOBLACK_CANCELLED
     page_btn.setEnabled(can_page)
     all_btn.setEnabled(can_all)
     this_tip = getattr(win, "_toblack_this_tip", "") or page_btn.toolTip()
@@ -568,6 +734,10 @@ def sync_toblack_actions(win):
     elif not has_file:
         page_btn.setToolTip(HINT_TOBLACK_NO_FILE)
         all_btn.setToolTip(HINT_TOBLACK_NO_FILE)
+    elif waiting:
+        page_btn.setToolTip(this_tip if can_page else (
+            waiting if page_known is None else HINT_TOBLACK_NO_PAGE))
+        all_btn.setToolTip(waiting)
     else:
         page_btn.setToolTip(this_tip if can_page else HINT_TOBLACK_NO_PAGE)
         all_btn.setToolTip(all_tip if can_all else HINT_TOBLACK_NONE)
@@ -577,6 +747,9 @@ def sync_toblack_actions(win):
             hint.setVisible(False)
         elif not has_file:
             hint.setText(HINT_TOBLACK_NO_FILE)
+            hint.setVisible(True)
+        elif waiting:
+            hint.setText(waiting)
             hint.setVisible(True)
         elif not can_all:
             hint.setText(HINT_TOBLACK_NONE)
@@ -691,7 +864,16 @@ def run_toblack_action(win, scope):
                 win._updatePreview()
             except Exception:
                 pass
-        refresh_toblack_inspect(win)
+        # Flattening with this Keep white setting leaves nothing for the same
+        # setting to change on these pages, so no rescan (and no wait) is needed.
+        info = getattr(win, "_toblack_inspect", None)
+        if isinstance(info, dict):
+            for i in pages:
+                info[i] = 0
+        override = getattr(win, "_toblack_override", None)
+        if override is None:
+            override = win._toblack_override = set()
+        override.update(pages)
     except Exception as err:
         import traceback
         log("ERROR", "TOBLACK action failed: %s" % traceback.format_exc().rstrip())

@@ -546,6 +546,21 @@ class ControlServer(object):
             raise ControlError("n must be an integer")
         return {"lines": tail(count)}
 
+    def _cmd_color_scan(self, args, sock, req_id):
+        win = self.window
+        scan = getattr(win, "_toblack_scan", None)
+        info = getattr(win, "_toblack_inspect", None)
+        box = getattr(win, "_color_progress_box", None)
+        return {
+            "state": getattr(win, "_toblack_scan_state", None),
+            "done": scan.done if scan is not None else None,
+            "total": scan.total if scan is not None else None,
+            "known_pages": len(info) if isinstance(info, dict) else None,
+            "progress_visible": bool(box is not None and box.isVisible()),
+            "page": int(getattr(win.viewer, "currentPageIndex", 0) or 0) + 1,
+            "page1_rendered": bool(win.viewer._images and win.viewer._images[0] is not None),
+        }
+
     def _cmd_quit(self, args, sock, req_id):
         from krop.qt import QTimer
         QTimer.singleShot(0, self.window.close)

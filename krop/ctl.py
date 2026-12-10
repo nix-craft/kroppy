@@ -36,6 +36,7 @@ _USAGE = {
     "analysis": ["page"],
     "wait_idle": ["timeout"],
     "log_tail": ["n"],
+    "color_scan": [],
 }
 _OPTIONAL = {"analysis": 1, "wait_idle": 1, "log_tail": 1, "trim": 1, "trim_copier": 1}
 

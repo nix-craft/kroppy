@@ -2756,6 +2756,11 @@ class MainWindow(QMainWindow):
             if spinner is not None:
                 spinner.stop()
         self.cancelAnalysis(wait=True)
+        try:
+            from krop.textgroups import cancel_toblack_scan
+            cancel_toblack_scan(self, reason="window closed")
+        except Exception:
+            pass
         self.writeSettings()
         try:
             from krop.activitylog import finish_document_log
