@@ -176,3 +176,23 @@ def test_needed_width_covers_column_minimums(window, qapp):
     assert panel._tree_and_dock_chrome() >= 0
     for col, floor in floors.items():
         assert panel.tree.columnWidth(col) >= floor, col
+
+
+def test_big_tree_whole_tree_passes_are_throttled(window, qapp, monkeypatch):
+    """On big files a page result must not refit every row (O(rows^2) froze the window)."""
+    import time
+    import krop.analyzepanel as ap
+    panel = window.analysisPanel
+    monkeypatch.setattr(ap, "BIG_TREE_ROWS", 0)
+    calls = []
+    for _ in range(20):
+        panel._throttled("probe", lambda: calls.append(1), delay_ms=150)
+    assert len(calls) == 1
+    deadline = time.monotonic() + 2.0
+    while len(calls) < 2 and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert len(calls) == 2
+    monkeypatch.setattr(ap, "BIG_TREE_ROWS", 10 ** 9)
+    panel._throttled("probe", lambda: calls.append(1))
+    assert len(calls) == 3

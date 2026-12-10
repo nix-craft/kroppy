@@ -91,3 +91,16 @@ def cleanup_defaults_off():
         set_active(None)
     except Exception:
         yield
+
+
+def wait_color_scan(win, qapp, timeout=30.0):
+    """Process events until the background color (flatten) scan has finished."""
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        qapp.processEvents()
+        if getattr(win, "_toblack_scan_state", "done") != "running":
+            qapp.processEvents()
+            return True
+        time.sleep(0.01)
+    raise AssertionError("color scan did not finish")
