@@ -962,6 +962,20 @@ class AbstractViewerItem(QGraphicsItem):
             self._images[idx] = self.cacheImage(idx)
         return self._images[idx]        
 
+    def pageImageSize(self, idx):
+        """(width, height) of page idx as shown, without rendering it if possible."""
+        if 0 <= idx < len(self._images) and self._images[idx] is not None:
+            img = self._images[idx]
+            return img.width(), img.height()
+        size = self._pageImageSizeFast(idx)
+        if size is not None:
+            return size
+        img = self.getImage(idx)
+        return (img.width(), img.height()) if img is not None else (0, 0)
+
+    def _pageImageSizeFast(self, idx):
+        return None
+
     def mousePressEvent(self, event):
         self.selections.mousePressEvent(event)
 
@@ -1131,6 +1145,15 @@ class MuPDFViewerItem(AbstractViewerItem):
     def pageGetRotation(self, idx):        
         page = self._pdfdoc[idx]
         return page.rotation
+
+    def _pageImageSizeFast(self, idx):
+        # Same rounding as page.get_pixmap(dpi=VIEW_DPI) in cacheImage.
+        try:
+            zoom = float(VIEW_DPI) / 72.0
+            r = (self._pdfdoc[idx].rect * fitz.Matrix(zoom, zoom)).irect
+            return r.width, r.height
+        except Exception:
+            return None
 
 
 # determine whether to use PopplerQt or PyMuPDF for rendering

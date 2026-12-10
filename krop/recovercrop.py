@@ -47,6 +47,8 @@ def _expandPyMuPdf(path, eps):
             return None
         v = [float(x) for x in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)", val)]
         return tuple(v) if len(v) == 4 else None
+    if not _maybeCropped(doc):
+        return None
     crops, fulls, any_crop = [], [], False
     for page in doc:
         if page.rotation % 360:
@@ -70,6 +72,57 @@ def _expandPyMuPdf(path, eps):
     out = _tempPath(path)
     doc.save(out)
     return out, crops
+
+
+def _maybeCropped(doc):
+    """Cheap pre-check without loading pages: could any page carry a crop?
+
+    Reads only the page dictionaries (and the page tree above them) for a
+    CropBox or KropFullBox key. Most files have neither, so the full per-page
+    pass (which loads every page) is skipped.
+    """
+    try:
+        n = doc.page_count
+        parents = set()
+        def nums(x, key):
+            kind, val = doc.xref_get_key(x, key)
+            if kind == "null":
+                return None
+            if kind != "array":
+                return False         # indirect or odd: let the full pass decide
+            return [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)", val)]
+        for i in range(n):
+            x = doc.page_xref(i)
+            if doc.xref_get_key(x, "KropFullBox")[0] != "null":
+                return True
+            crop = nums(x, "CropBox")
+            if crop is None:
+                pass
+            elif crop is False:
+                return True
+            else:
+                media = nums(x, "MediaBox")
+                if not media or len(media) != 4 or len(crop) != 4:
+                    return True
+                if max(abs(a - b) for a, b in zip(crop, media)) > 0.01:
+                    return True
+            kind, val = doc.xref_get_key(x, "Parent")
+            if kind == "xref":
+                parents.add(int(val.split()[0]))
+        seen = set()
+        while parents:
+            x = parents.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            if doc.xref_get_key(x, "CropBox")[0] != "null":
+                return True
+            kind, val = doc.xref_get_key(x, "Parent")
+            if kind == "xref":
+                parents.add(int(val.split()[0]))
+        return False
+    except Exception:
+        return True
 
 
 def _expandPyPdf(path, eps):

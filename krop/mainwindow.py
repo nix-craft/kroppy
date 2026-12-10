@@ -708,16 +708,26 @@ class MainWindow(QMainWindow):
         sels.deleteSelections()
         self.ui.radioSelIndividual.setChecked(True)
         sels.selectionMode = ViewerSelections.individual
-        cur = self.viewer.currentPageIndex
-        for idx, (l, t, r, b) in enumerate(crops):
-            self.viewer.currentPageIndex = idx
-            img = self.viewer.getImage(idx)
-            w, h = img.width(), img.height()
-            s = sels.addSelection()
-            s.pageIndex = idx
-            s.rect = s.mapRectFromImage(QRectF(l*w, t*h, w*(1-l-r), h*(1-t-b)))
-            s.adjustBoundingRect()
-        self.viewer.currentPageIndex = cur if cur < len(crops) else 0
+        viewer = self.viewer
+        cur = viewer.currentPageIndex
+        irect0, brect0 = QRectF(viewer.irect), QRectF(viewer.brect)
+        pad = viewer.irect.left() if viewer.irect.width() > 0 else 5
+        # Page sizes come from the page boxes, so no page is rendered here
+        # (rendering every page made big files hang on open).
+        viewer._suspend_analysis_follow = True
+        try:
+            for idx, (l, t, r, b) in enumerate(crops):
+                w, h = viewer.pageImageSize(idx)
+                viewer._currentPageIndex = idx
+                viewer.irect = QRectF(pad, pad, w, h)
+                s = sels.addSelection()
+                s.pageIndex = idx
+                s.rect = s.mapRectFromImage(QRectF(l*w, t*h, w*(1-l-r), h*(1-t-b)))
+                s.adjustBoundingRect()
+        finally:
+            viewer._suspend_analysis_follow = False
+            viewer.irect, viewer.brect = irect0, brect0
+        viewer.currentPageIndex = cur if cur < len(crops) else 0
         sels.updateSelectionVisibility()
 
     @property
