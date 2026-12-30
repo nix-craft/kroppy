@@ -30,6 +30,7 @@ _STATUS_LABELS = {
     "done": STATUS_DONE,
     "failed": STATUS_FAILED,
     "cancelled": STATUS_CANCELLED,
+    "not_analyzed": "not analyzed",
 }
 _STATUS_COLORS = {
     "queued": "#5F6368",
@@ -39,6 +40,7 @@ _STATUS_COLORS = {
     "done": "#1B7F3A",
     "failed": "#B3261E",
     "cancelled": "#5F6368",
+    "not_analyzed": "#5F6368",
 }
 # Row backgrounds for pages waiting for analysis and pages being analyzed.
 # The same light tints are used on every theme, with dark text on tinted
@@ -809,7 +811,38 @@ class AnalysisPanel(QDockWidget):
                 self.summary.setText("Not analyzed yet. Click Analyze all to analyze this file.")
             else:
                 self.summary.setText("Open a PDF to analyze it.")
+        if not getattr(self, "_manual_started", False) and self.tree.topLevelItemCount() == 0:
+            self._list_unanalyzed_pages()
         self._update_manual_button()
+
+    def _list_unanalyzed_pages(self):
+        """List every page as 'not analyzed' without starting any analysis.
+
+        Since analysis became manual, page rows were only made by begin(),
+        which runs when Analyze all starts, so the opened panel was blank.
+        """
+        win = self.parent()
+        viewer = getattr(win, "viewer", None)
+        if viewer is None or viewer.isEmpty() or not getattr(win, "fileName", ""):
+            return
+        count = int(viewer.numPages())
+        rows = []
+        index = {}
+        for number in range(1, count + 1):
+            row = QTreeWidgetItem([str(number), "", "", "", "", "", ""])
+            row.setData(0, _USER, number)
+            self._set_page_status(row, "not_analyzed")
+            rows.append(row)
+            index[number] = row
+        self._selecting = True
+        self.tree.setUpdatesEnabled(False)
+        try:
+            self.tree.addTopLevelItems(rows)
+        finally:
+            self.tree.setUpdatesEnabled(True)
+            self._selecting = False
+        self._row_index = index
+        self._fit_content_columns()
 
     def _manual_counts(self):
         sched = getattr(self, "_scheduler", None)

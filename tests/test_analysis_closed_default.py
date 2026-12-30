@@ -63,7 +63,10 @@ def test_opening_dock_does_not_start_analysis_but_analyze_all_does(window, scan,
     assert panel.isVisible()
     assert w._analysis_job is None
     assert not panel._manual_started
-    assert panel.tree.topLevelItemCount() == 0
+    # The panel lists every page as not analyzed, without analyzing.
+    assert panel.tree.topLevelItemCount() == w.viewer.numPages()
+    assert {panel.tree.topLevelItem(i).text(6)
+            for i in range(panel.tree.topLevelItemCount())} == {"not analyzed"}
     assert "Not analyzed" in panel.summary.text()
 
     # Page changes do not start analysis either.
