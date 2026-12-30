@@ -26,6 +26,7 @@ class build_py_with_changelog(build_py):
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             from packaging.build_changelog import main as build_changelog
             build_changelog(["-o", os.path.join(self.build_lib, "krop", "CHANGELOG.generated.md")])
+            build_changelog(["--module", "-o", os.path.join(self.build_lib, "krop", "CHANGELOG.generated.md")])
         except Exception as err:  # the plain CHANGELOG.md is still shipped
             print("changelog: could not build the combined changelog: %s" % err)
 
@@ -46,7 +47,7 @@ if editable_wheel is not None:
                 import sys
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                 from packaging.build_changelog import main as build_changelog
-                build_changelog([])
+                build_changelog(["--module"])
             except Exception as err:
                 print("changelog: could not build the combined changelog: %s" % err)
 

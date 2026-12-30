@@ -11,4 +11,6 @@ touched `CHANGELOG.md`, grouped by date and without `[skip ci]`. In a source
 checkout, uncommitted changes are described at the top (files and line counts,
 plus a description from `KROPPY_CHANGELOG_NOTES` or `CHANGELOG.local.md`).
 Packaged builds bundle the combined file written by
-`packaging/build_changelog.py` (`krop/CHANGELOG.generated.md`).
+`packaging/build_changelog.py` (`krop/CHANGELOG.generated.md`) and as `krop/_changelog_build.py`,
+which PyInstaller bundles with the krop package. `setup.py` writes both during
+`build_py` and editable installs.

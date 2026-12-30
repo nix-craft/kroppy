@@ -20,6 +20,8 @@ from krop import changelog  # noqa: E402
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("-o", "--output", default=os.path.join(ROOT, "krop", changelog.GENERATED_NAME))
+    parser.add_argument("--module", action="store_true",
+                        help="also write krop/_changelog_build.py, which PyInstaller bundles with the krop package")
     parser.add_argument("--no-uncommitted", action="store_true",
                         help="leave out the Uncommitted changes section")
     args = parser.parse_args(argv)
@@ -29,6 +31,12 @@ def main(argv=None):
         include_uncommitted=not args.no_uncommitted)
     with open(args.output, "w", encoding="utf-8") as fh:
         fh.write(text)
+    if args.module:
+        module = os.path.join(ROOT, "krop", "_changelog_build.py")
+        with open(module, "w", encoding="utf-8") as fh:
+            fh.write("# Generated at build time by packaging/build_changelog.py. Do not edit.\n")
+            fh.write("TEXT = %r\n" % (text,))
+        print("wrote %s" % module)
     print("wrote %s%s" % (args.output, "" if root else " (no git history; CHANGELOG.md only)"))
     return 0
 

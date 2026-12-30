@@ -9,3 +9,4 @@ __pycache__/
 .pytest_cache/
 CHANGELOG.generated.md
 CHANGELOG.local.md
+krop/_changelog_build.py

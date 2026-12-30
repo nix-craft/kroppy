@@ -194,6 +194,16 @@ def find_generated():
     return None
 
 
+def bundled_text():
+    """Combined changelog written into the package at build time, or None."""
+    try:
+        from krop import _changelog_build
+    except Exception:
+        return None
+    text = getattr(_changelog_build, "TEXT", None)
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def source_root():
     """Repo root when kroppy runs from a git checkout, else None."""
     if getattr(sys, "frozen", False):
@@ -448,6 +458,9 @@ def current_changelog_text(path=None):
                 return combined_changelog(root)
             except OSError:
                 pass
+        text = bundled_text()
+        if text:
+            return text
         generated = find_generated()
         if generated:
             path = generated

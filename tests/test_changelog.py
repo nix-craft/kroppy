@@ -224,6 +224,7 @@ def test_bundled_generated_changelog_used_outside_checkout(tmp_path, monkeypatch
     gen.write_text(BASE.replace("Lazy analysis.", "Bundled build entry."), encoding="utf-8")
     monkeypatch.setattr(cl, "source_root", lambda: None)
     monkeypatch.setattr(cl, "find_generated", lambda: str(gen))
+    monkeypatch.setattr(cl, "bundled_text", lambda: None)
     assert "Bundled build entry." in cl.current_changelog_text()
     monkeypatch.setattr(cl, "find_generated", lambda: None)
     assert "Bundled build entry." not in cl.current_changelog_text()
@@ -237,3 +238,9 @@ def test_build_script_writes_combined_changelog(tmp_path):
                     "-o", str(out)], check=True, cwd=root)
     days = cl.parse_changelog(out.read_text(encoding="utf-8"))
     assert days and cl.dates_newest_first(days)
+
+
+def test_bundled_module_used_outside_checkout(monkeypatch):
+    monkeypatch.setattr(cl, "source_root", lambda: None)
+    monkeypatch.setattr(cl, "bundled_text", lambda: BASE.replace("Lazy analysis.", "Bundled module entry."))
+    assert "Bundled module entry." in cl.current_changelog_text()
