@@ -462,8 +462,8 @@ class MainWindow(QMainWindow):
         # Restore after the left pane is wrapped in _setup_left_panel, so the
         # saved handle position matches the same splitter children.
         self.ui.actionFitInView.setChecked(settings.value("Window/FitInView", "") == "true")
-        if settings.value("Window/Analysis", "") == "true":
-            self.actionAnalysis.setChecked(True)
+        # The Analysis dock always starts closed, whatever was saved: its page
+        # analysis is expensive, so it only runs once the user opens the dock.
         if settings.value("Window/Log", "") == "true":
             self.actionLog.setChecked(True)
 
@@ -668,6 +668,10 @@ class MainWindow(QMainWindow):
             # Analyze the page the viewer shows. After crop recovery that is
             # the full-page copy, not the smaller CropBox of the original file.
             shown = recovered[0] if recovered else fileName
+            # A newly loaded file always starts with the Analysis dock closed
+            # and no page analysis; opening the dock starts it.
+            self.closeAnalysisForNewFile()
+            self._analysis_source = shown
             self.startAnalysis(shown)
             self.viewer.load(shown)
             if not self.viewer.isEmpty():
@@ -2485,10 +2489,22 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         self.slotFitInView(self.ui.actionFitInView.isChecked())
 
+    def closeAnalysisForNewFile(self):
+        """Close the Analysis dock and drop any analysis of the previous file."""
+        self.cancelAnalysis()
+        self._analysis_source = None
+        self._analysis_started_for = None
+        if self.analysisPanel.isVisible():
+            self.analysisPanel.hide()
+
     def startAnalysis(self, path):
         self.cancelAnalysis()
         if not path or not getattr(self, "analyzeOnOpen", True):
             return
+        if not self.analysisPanel.isVisible():
+            # Wait until the user opens the Analysis dock.
+            return
+        self._analysis_started_for = path
         from krop.analyzepanel import AnalyzeJob
         start = 0 if self.viewer.isEmpty() else self.viewer.currentPageIndex
         job = AnalyzeJob(path, start, self.analysisPanel.error_threshold())
@@ -2605,6 +2621,11 @@ class MainWindow(QMainWindow):
             self.viewer.clearImageHighlight()
             self.viewer.clearPreviews()
         else:
+            source = getattr(self, "_analysis_source", None)
+            if (source and getattr(self, "_analysis_job", None) is None
+                    and getattr(self, "_analysis_started_for", None) != source
+                    and not self.viewer.isEmpty()):
+                self.startAnalysis(source)
             self._updatePreview()
             self.analysisPanel._widen_dock_to_columns()
 
@@ -2699,7 +2720,7 @@ class MainWindow(QMainWindow):
                 pass
 
     def _reanalyze(self, _value):
-        path = getattr(self, "fileName", None)
+        path = getattr(self, "_analysis_source", None) or getattr(self, "fileName", None)
         if path and not self.viewer.isEmpty():
             self.startAnalysis(path)
 

@@ -229,8 +229,8 @@ def test_preview_toggle_shows_quantized_pixels_and_does_not_write(window, tmp_pa
     qapp.processEvents()
     assert w.analysisPanel.previewBox.isChecked()
     assert w.analysisPanel.previewBox.text() == "Preview target"
-    w.actionAnalysis.setChecked(True)
     w.openFile(str(src), False)
+    w.actionAnalysis.setChecked(True)
     _end = time.time() + 5
     while time.time() < _end and w.analysisPanel._scheduler.page_count <= 0:
         qapp.processEvents()
@@ -315,8 +315,8 @@ def test_cached_preview_is_reused_on_page_change_and_crop(window, tmp_path, qapp
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(_gray_pdf(tmp_path, 2), False)
+    w.actionAnalysis.setChecked(True)
     panel = w.analysisPanel
     assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 2
                  and all(p.get("scan") == "cheap" for p in panel._pages.values()))

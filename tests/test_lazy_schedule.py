@@ -118,8 +118,8 @@ def test_open_lists_all_targets_blank_then_pick_measures_only_that_one(window, t
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(_gray_pdf(tmp_path), False)
+    w.actionAnalysis.setChecked(True)
     panel = w.analysisPanel
     assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 2
                  and all(p.get("scan") == "cheap" for p in panel._pages.values()))
@@ -154,8 +154,8 @@ def test_target_for_all_images_measures_only_that_target_per_image(window, tmp_p
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(_gray_pdf(tmp_path, 3), False)
+    w.actionAnalysis.setChecked(True)
     panel = w.analysisPanel
     assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 3
                  and all(p.get("scan") == "cheap" for p in panel._pages.values()))

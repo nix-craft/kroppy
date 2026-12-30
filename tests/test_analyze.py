@@ -323,8 +323,8 @@ def test_dock_names_missing_package(window, tmp_path, qapp, monkeypatch):
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()
@@ -446,10 +446,10 @@ def test_panel_fills_and_jumps(window, tmp_path, qapp):
     w = window
     w.show()
     qapp.processEvents()
+    w.openFile(src, False)
     w.actionAnalysis.setChecked(True)
     qapp.processEvents()
     assert w.analysisPanel.isVisible()
-    w.openFile(src, False)
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()
@@ -663,8 +663,8 @@ def test_target_combo_updates_row(window, tmp_path, qapp):
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 10
     while time.time() < deadline:
@@ -904,8 +904,8 @@ def test_panel_lists_each_image(window, tmp_path, qapp):
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 10
     while time.time() < deadline:
@@ -964,7 +964,6 @@ def test_dock_follows_page_and_click_navigates(window, tmp_path, qapp, monkeypat
     w.show()
     w.resize(1000, 800)
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.analysisPanel._scheduler.idle_delay = 0
     w.analysisPanel.tree.setFixedHeight(160)
     qapp.processEvents()
@@ -999,6 +998,7 @@ def test_dock_follows_page_and_click_navigates(window, tmp_path, qapp, monkeypat
         qapp.processEvents()
 
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     deadline = time.time() + 5
     while time.time() < deadline and not started.is_set():
         qapp.processEvents()
@@ -1181,8 +1181,8 @@ def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 12
     while time.time() < deadline:
@@ -1224,8 +1224,8 @@ def test_panel_notes_empty_pages_and_lists_each_image(window, tmp_path, qapp):
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 12
     while time.time() < deadline:
@@ -1545,8 +1545,8 @@ def test_document_target_applies_and_falls_back(window, tmp_path, qapp):
     w = window
     w.show()
     qapp.processEvents()
-    w.actionAnalysis.setChecked(True)
     w.openFile(src, False)
+    w.actionAnalysis.setChecked(True)
     _analyze_all(w, qapp)  # lazy open is first pass only
     deadline = time.time() + 20
     panel = w.analysisPanel
