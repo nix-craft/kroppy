@@ -51,6 +51,7 @@ class ColorScan(QObject):
     """One scan of one file. Signals are queued to the GUI thread."""
     chunk_done = pyqtSignal(int, object)     # generation, {page: changed}
     progress = pyqtSignal(int, int, int)     # generation, done, total
+    activity_changed = pyqtSignal(int)
     finished = pyqtSignal(int, bool, object) # generation, cancelled, error text
 
     def __init__(self, gen, path, count, keep_white=True, focus=0, pages=None,
@@ -72,6 +73,25 @@ class ColorScan(QObject):
         self._thread = None
         self.done = 0
         self.t0 = None
+        self._active_pages = set()
+
+    def active_pages(self):
+        with self._lock:
+            return set(self._active_pages)
+
+    def _mark_active(self, pages, active=True):
+        try:
+            with self._lock:
+                before = set(self._active_pages)
+                if active:
+                    self._active_pages.update(int(p) for p in pages)
+                else:
+                    self._active_pages.difference_update(int(p) for p in pages)
+                changed = before != self._active_pages
+            if changed:
+                self.activity_changed.emit(self.gen)
+        except RuntimeError:
+            pass    # the window closed while the scan was running
 
     # -- control -----------------------------------------------------------
     def start(self):
@@ -160,6 +180,7 @@ class ColorScan(QObject):
             queue = self._order(None)
             while queue and not self.cancelled():
                 part = queue.pop(0)
+                self._mark_active(part)
                 res = color_scan_pages(self.path, part, keep_white=self.keep_white, pdf=pdf)
                 self._emit_chunk(res)
                 if remaining is None:
@@ -186,6 +207,7 @@ class ColorScan(QObject):
             idle = size - workpool.analysis_busy() - inflight
             while todo and inflight < cap and (inflight == 0 or idle > 0):
                 part = todo.pop(0)
+                self._mark_active(part)
                 pool.apply_async(
                     workpool._call_color_scan,
                     (self.path, part, self.keep_white, self.patches),

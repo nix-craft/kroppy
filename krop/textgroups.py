@@ -541,6 +541,7 @@ def cancel_toblack_scan(win, reason="cancelled"):
     win._toblack_scan = None
     if scan is None:
         return False
+    _refresh_color_activity(win, scan)
     scan.cancel()
     win._toblack_gen = getattr(win, "_toblack_gen", 0) + 1
     if getattr(win, "_toblack_scan_state", "") == "running":
@@ -690,6 +691,7 @@ def _start_color_scan(win, pages, kind):
     scan = ColorScan(gen, win.fileName, count, keep_white=keep, focus=focus,
                      pages=pages, patches=patches, workers=workers)
     scan.chunk_done.connect(lambda g, res: _on_color_chunk(win, g, res))
+    scan.activity_changed.connect(lambda g: _refresh_color_activity(win, scan))
     scan.progress.connect(lambda g, d, t: _on_color_progress(win, g, d, t))
     scan.finished.connect(lambda g, c, e: _on_color_finished(win, g, c, e))
     win._toblack_scan = scan
@@ -783,6 +785,28 @@ def check_shown_page(win, token=None):
 
 def _analysis_panel(win):
     return getattr(win, "analysisPanel", None)
+
+
+def _refresh_color_activity(win, scan=None):
+    panel = _analysis_panel(win)
+    fn = getattr(panel, "_poll_activity", None)
+    if fn is not None:
+        try:
+            fn()
+        except RuntimeError:
+            pass
+
+
+def color_activity(win):
+    """0-based pages being color-checked now, and pages Analyze all still needs to check."""
+    active = set(getattr(win, "_trim_color_active", None) or ())
+    scan = _scan_running(win)
+    if scan is not None and hasattr(scan, "active_pages"):
+        try:
+            active.update(scan.active_pages())
+        except RuntimeError:
+            pass
+    return active
 
 
 def _notify_analysis(win):
@@ -911,9 +935,19 @@ def check_trim_pages(win, pages):
         patches = list(getattr(viewer, "_toblack_patches", None) or [])
         keep = _keep_white(win)
         res = {}
-        for k in range(0, len(todo), 8):
-            res.update(color_scan_pages(win.fileName, todo[k:k + 8], keep_white=keep,
-                                        patches=patches))
+        try:
+            for k in range(0, len(todo), 8):
+                win._trim_color_active = set(todo[k:k + 8])
+                _refresh_color_activity(win)
+                panel = _analysis_panel(win)
+                if panel is not None and panel.isVisible():
+                    # Paint without processing other events in the middle of a trim.
+                    panel.tree.viewport().repaint()
+                res.update(color_scan_pages(win.fileName, todo[k:k + 8], keep_white=keep,
+                                            patches=patches))
+        finally:
+            win._trim_color_active = set()
+            _refresh_color_activity(win)
     except Exception:
         import traceback
         log("TOBLACK", "trim color check failed: %s" % traceback.format_exc().rstrip().splitlines()[-1])
@@ -1009,6 +1043,11 @@ def stop_color_scan(win):
 def _on_color_chunk(win, gen, res):
     if gen != getattr(win, "_toblack_gen", None):
         return
+    current = getattr(win, "_toblack_scan", None)
+    if current is not None and hasattr(current, "_mark_active"):
+        # Cleared without a nested refresh; the panel is refreshed below.
+        with current._lock:
+            current._active_pages.difference_update(int(i) for i in (res or {}))
     info = getattr(win, "_toblack_inspect", None)
     if not isinstance(info, dict):
         info = win._toblack_inspect = {}
@@ -1021,6 +1060,8 @@ def _on_color_chunk(win, gen, res):
     sync_toblack_actions(win)
     if _scan_kind(win) == "analysis":
         _notify_analysis(win)
+    else:
+        _refresh_color_activity(win)
 
 
 def _on_color_progress(win, gen, done, total):

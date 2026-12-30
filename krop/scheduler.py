@@ -44,6 +44,7 @@ class Scheduler(object):
         self.in_flight = set()
         self.running = {}
         self.running_work = {}
+        self.delivering = {}
         self.running_tier = None
         self.running_page = None
         self.p3_running = 0
@@ -64,6 +65,7 @@ class Scheduler(object):
             self.idle_at = _now()
             self.running = {}
             self.running_work = {}
+            self.delivering = {}
             self.running_tier = None
             self.running_page = None
             self.p3_running = 0
@@ -470,6 +472,35 @@ class Scheduler(object):
                 self.running.pop(token, None)
                 self.running_work.pop(token, None)
             self._sync_running_unlocked()
+
+    def finish_running(self, token, page=None, activity=None):
+        """End a worker job, keeping its page active until the GUI takes the result."""
+        with self._lock:
+            self.running.pop(token, None)
+            self.running_work.pop(token, None)
+            self._sync_running_unlocked()
+            if page is None or activity not in ("scanning", "measuring", "first pass"):
+                return None
+            key = object()
+            self.delivering[key] = (str(activity), int(page))
+            return key
+
+    def take_delivery(self, key):
+        with self._lock:
+            self.delivering.pop(key, None)
+
+    def analysis_activity(self):
+        """0-based pages with analysis or measurement in progress or awaiting display."""
+        with self._lock:
+            pages = set()
+            for token, (_tier, page) in self.running.items():
+                work = self.running_work.get(token)
+                activity = work[0] if work else "scanning"
+                if page is not None and activity in ("scanning", "measuring", "first pass"):
+                    pages.add(int(page))
+            for _activity, page in self.delivering.values():
+                pages.add(int(page))
+            return pages
 
     def active_work(self):
         """What every busy worker is doing right now: (activity, 0-based page) pairs."""

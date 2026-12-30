@@ -20,6 +20,8 @@ STATUS_QUEUED = "… queued"
 STATUS_ANALYZING = "⏳ analyzing"
 STATUS_FIRST_PASS = "first pass"
 STATUS_DONE = "✓ done"
+STATUS_CHECKING_COLORS = "⏳ checking colors"
+STATUS_WAITING_COLORS = "… waiting for colors"
 STATUS_FAILED = "⚠ failed"
 STATUS_CANCELLED = "cancelled"
 _STATUS_LABELS = {
@@ -31,6 +33,8 @@ _STATUS_LABELS = {
     "failed": STATUS_FAILED,
     "cancelled": STATUS_CANCELLED,
     "not_analyzed": "not analyzed",
+    "checking_colors": STATUS_CHECKING_COLORS,
+    "waiting_colors": STATUS_WAITING_COLORS,
 }
 _STATUS_COLORS = {
     "queued": "#5F6368",
@@ -41,17 +45,20 @@ _STATUS_COLORS = {
     "failed": "#B3261E",
     "cancelled": "#5F6368",
     "not_analyzed": "#5F6368",
+    "checking_colors": "#0B57D0",
+    "waiting_colors": "#5F6368",
 }
 # Row backgrounds for pages waiting for analysis and pages being analyzed.
 # The same light tints are used on every theme, with dark text on tinted
 # rows, so they stay readable on dark themes too. Hues (violet, teal)
 # differ from the gray, blue, green, red, and orange used for status text.
-_ROW_BACKGROUNDS = {"queued": "#EDE4FA", "analyzing": "#CDEFEA"}
+_ROW_BACKGROUNDS = {"queued": "#EDE4FA", "analyzing": "#00C9B0"}
 _ROW_TEXT = "#1A1A1A"
 # "first_pass" is a resting state (the cheap scan is done, the full scan is
 # not): it counts as queued while Analyze all runs.
 _ACTIVE_STATES = ("analyzing", "measuring")
 _TINT_KEY = _STATUS_KEY + 1   # tint kind last applied to the row
+_ACTIVE_FONT_KEY = _TINT_KEY + 1
 
 
 
@@ -330,6 +337,7 @@ class _P0Job(QThread):
 class _WorkThread(QThread):
     """One worker. Each pick re-reads which page and which target matter now."""
     done = pyqtSignal(object)
+    started_work = pyqtSignal()
 
     def __init__(self, scheduler, wake, stop, worker_id=1):
         QThread.__init__(self)
@@ -357,6 +365,10 @@ class _WorkThread(QThread):
             paused = False
             error = None
             started = time.monotonic()
+            try:
+                self.started_work.emit()
+            except RuntimeError:
+                pass
             _log_job("started", job, worker=self.worker_id)
             try:
                 if job.get("kind") == "page":
@@ -381,7 +393,11 @@ class _WorkThread(QThread):
                 error = exc
                 result = None
             elapsed = time.monotonic() - started
-            self.scheduler.clear_running(token)
+            delivery = None
+            if paused and error is None:
+                self.scheduler.clear_running(token)
+            else:
+                delivery = self.scheduler.finish_running(token, job.get("page"), _job_activity(job))
             if paused and error is None:
                 _log_job("cancelled", job, elapsed=elapsed, note="preempted", worker=self.worker_id)
                 self.wake.set()
@@ -393,6 +409,7 @@ class _WorkThread(QThread):
                 _log_job("finished", job, elapsed=elapsed, result=result, worker=self.worker_id)
             self.done.emit({
                 "payload": job, "result": result, "error": error, "elapsed": elapsed,
+                "_delivery": delivery,
             })
             self.wake.set()
 
@@ -456,6 +473,88 @@ class _EncodeJob(QThread):
         })
 
 
+
+def _enum(owner, group, name):
+    g = getattr(owner, group, None)
+    if g is not None and hasattr(g, name):
+        return getattr(g, name)
+    return getattr(owner, name)
+
+
+_STATE_SELECTED = _enum(QStyle, "StateFlag", "State_Selected")
+_STATE_HOVER = _enum(QStyle, "StateFlag", "State_MouseOver")
+_STATE_FOCUS = _enum(QStyle, "StateFlag", "State_HasFocus")
+_FONT_ROLE = _enum(Qt, "ItemDataRole", "FontRole")
+_ACTIVE_EDGE = "#003D36"
+
+
+def _index_is_active(index):
+    if not index.isValid() or index.parent().isValid():
+        return False
+    status = index.model().index(index.row(), STATUS_COL, index.parent())
+    return status.data(_TINT_KEY) == "analyzing"
+
+
+class _ActiveRowDelegate(QStyledItemDelegate):
+
+
+    def paint(self, painter, option, index):
+        if not _index_is_active(index):
+            return super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        selected = bool(opt.state & _STATE_SELECTED)
+        opt.state &= ~(_STATE_SELECTED | _STATE_HOVER | _STATE_FOCUS)
+        opt.font.setBold(True)
+        bold = QFont(opt.font)
+        bold.setBold(True)
+        opt.font = bold
+        painter.save()
+        painter.fillRect(opt.rect, QColor(_ROW_BACKGROUNDS["analyzing"]))
+        for role in ("Text", "WindowText"):
+            palette_role = _enum(QPalette, "ColorRole", role)
+            opt.palette.setColor(palette_role, QColor(_ROW_TEXT))
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(_enum(QStyle, "ControlElement", "CE_ItemViewItem"), opt, painter, widget)
+
+        rect = opt.rect
+        painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), 2), QColor(_ACTIVE_EDGE))
+        painter.fillRect(QRect(rect.left(), rect.bottom() - 1, rect.width(), 2), QColor(_ACTIVE_EDGE))
+        if selected:
+            # A second, dashed line inside the border keeps the selection visible
+            # without replacing the active color.
+            pen = QPen(QColor("#FFFFFF"))
+            pen.setWidth(1)
+            pen.setStyle(_enum(Qt, "PenStyle", "DashLine"))
+            painter.setPen(pen)
+            painter.drawLine(rect.left(), rect.bottom() - 3, rect.right(), rect.bottom() - 3)
+        painter.restore()
+
+
+class _AnalysisTree(QTreeWidget):
+    def drawBranches(self, painter, rect, index):
+        if not _index_is_active(index):
+            return super().drawBranches(painter, rect, index)
+        painter.save()
+        painter.fillRect(rect, QColor(_ROW_BACKGROUNDS["analyzing"]))
+        painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), 2), QColor(_ACTIVE_EDGE))
+        painter.fillRect(QRect(rect.left(), rect.bottom() - 1, rect.width(), 2), QColor(_ACTIVE_EDGE))
+        painter.fillRect(QRect(rect.left(), rect.top(), 5, rect.height()), QColor(_ACTIVE_EDGE))
+        painter.restore()
+        # Draw the expand arrow without the selection background.
+        opt = QStyleOptionViewItem()
+        opt.initFrom(self)
+        opt.rect = rect
+        if self.model().hasChildren(index):
+            opt.state |= _enum(QStyle, "StateFlag", "State_Children")
+            opt.state |= _enum(QStyle, "StateFlag", "State_Item")
+            opt.state &= ~_STATE_SELECTED
+            if self.isExpanded(index):
+                opt.state |= _enum(QStyle, "StateFlag", "State_Open")
+            self.style().drawPrimitive(_enum(QStyle, "PrimitiveElement", "PE_IndicatorBranch"), opt, painter, self)
+
+
 class AnalysisPanel(QDockWidget):
     page_requested = pyqtSignal(int)
     focus_changed = pyqtSignal(int)
@@ -505,6 +604,11 @@ class AnalysisPanel(QDockWidget):
         self._idle_timer.setInterval(400)
         self._idle_timer.timeout.connect(self._submit_available)
         self._idle_timer.start()
+        self._activity_seen = None
+        self._activity_timer = QTimer(self)
+        self._activity_timer.setInterval(120)
+        self._activity_timer.timeout.connect(self._poll_activity)
+        self._activity_timer.start()
         body = QWidget()
         layout = QVBoxLayout(body)
         self.summary = QLabel("Open a PDF to analyze it.")
@@ -563,7 +667,8 @@ class AnalysisPanel(QDockWidget):
         self.bulkProgress.setFormat("%v of %m images")
         self.bulkProgress.setVisible(False)
         layout.addWidget(self.bulkProgress)
-        self.tree = QTreeWidget()
+        self.tree = _AnalysisTree()
+        self.tree.setItemDelegate(_ActiveRowDelegate(self.tree))
         self.tree.setObjectName("analysisTree")
         self.tree.setHeaderLabels(["Page", "Label", "Target", "Images", "Blockers", "Size", "Status"])
         self.tree.headerItem().setToolTip(2, (
@@ -605,7 +710,7 @@ class AnalysisPanel(QDockWidget):
         self.tree.itemSelectionChanged.connect(self._on_selection_changed)
         self.tree.itemExpanded.connect(self._on_page_expanded)
         layout.addWidget(self.tree)
-        self.legend = QLabel("… queued, ⏳ analyzing, first pass, measuring N/M, ✓ done, ⚠ failed; orange = error over limit; measuring… = a target size still being computed")
+        self.legend = QLabel("bright teal = working now, light violet = queued; … queued, ⏳ analyzing, first pass, measuring N/M, ✓ done, ⚠ failed; orange = error over limit; measuring… = a target size still being computed")
         self.legend.setObjectName("analysisLegend")
         self.legend.setWordWrap(True)
         layout.addWidget(self.legend)
@@ -693,6 +798,11 @@ class AnalysisPanel(QDockWidget):
                 self._maybe_final()
         if getattr(self, "_manual_running", False) or getattr(self, "_color_wait", False):
             self._update_manual_button()
+        if getattr(self, "_manual_started", False):
+            self._refresh_page_status()
+        else:
+            self._activity_seen = None
+            self._poll_activity()
 
     def toggle_analyze_all(self, *_args):
         """The Analyze all button: start or resume, or stop while running."""
@@ -913,6 +1023,7 @@ class AnalysisPanel(QDockWidget):
         for index in range(count):
             worker = _WorkThread(self._scheduler, self._wake, self._work_stop, worker_id=index + 1)
             worker.done.connect(self._on_work)
+            worker.started_work.connect(self._poll_activity)
             worker.start()
             self._workers.append(worker)
         self._worker = self._workers[0] if self._workers else None
@@ -1121,6 +1232,9 @@ class AnalysisPanel(QDockWidget):
             except Exception:
                 head = width(header.text(col))
             widest = max(widest, head)
+        # Active rows use bold text, which needs a little more room.
+        if col in (0, 1, 2, STATUS_COL):
+            widest = int(widest * 1.12) + 1
         # Padding for cell margins and the expand arrow come from the font and the tree.
         pad = width("MM")
         if col == 0:
@@ -1761,6 +1875,9 @@ class AnalysisPanel(QDockWidget):
             pass
 
     def _on_work(self, message):
+        delivery = message.get("_delivery")
+        if delivery is not None and getattr(self, "_scheduler", None) is not None:
+            self._scheduler.take_delivery(delivery)
         payload = message.get("payload") or {}
         if payload.get("gen") not in (None, self._ladder_gen):
             # A bumped generation must not leave the page stuck in queued_pages.
@@ -3064,7 +3181,94 @@ class AnalysisPanel(QDockWidget):
                 return False
         return True
 
-    def _status_for_page(self, page, states=None):
+    def _analysis_active_pages(self):
+        """1-based pages whose analysis or measurement is actually running."""
+        if not getattr(self, "_manual_running", False):
+            return set()
+        pages = set()
+        sched = getattr(self, "_scheduler", None)
+        if sched is not None:
+            pages.update(i + 1 for i in sched.analysis_activity())
+        for job in list(getattr(self, "_p0_jobs", None) or []):
+            payload = getattr(job, "payload", None) or {}
+            if payload.get("kind") == "measure" and payload.get("page") is not None:
+                if payload.get("gen") in (None, getattr(self, "_ladder_gen", None)):
+                    pages.add(int(payload["page"]) + 1)
+        return pages
+
+    def _color_active_pages(self):
+        win = self._color_win()
+        if win is None:
+            return set()
+        from krop.textgroups import color_activity
+        return set(i + 1 for i in color_activity(win))
+
+    def _poll_activity(self):
+        """Update rows as soon as workers start or stop, without waiting for a result."""
+        try:
+            tree = getattr(self, "tree", None)
+            if tree is None or tree.topLevelItemCount() == 0:
+                return
+            analysis = self._analysis_active_pages()
+            colors = self._color_active_pages()
+            running = bool(getattr(self, "_manual_running", False))
+            seen = (frozenset(analysis), frozenset(colors), running,
+                    getattr(self, "_ladder_gen", None))
+            if seen == getattr(self, "_activity_seen", None):
+                return
+            previous = getattr(self, "_activity_seen", None)
+            self._activity_seen = seen
+            if not getattr(self, "_manual_started", False):
+                old_colors = previous[1] if previous else frozenset()
+                for page in set(old_colors) | set(colors):
+                    row = self._row_for_page(page)
+                    if row is not None:
+                        self._set_page_status(
+                            row, "checking_colors" if page in colors else "not_analyzed")
+                return
+            if previous is None or previous[2] != running or previous[3] != seen[3]:
+                self._refresh_page_status()
+                return
+            # Only rows entering or leaving active work need new state here.
+            changed = set(previous[0]) ^ set(analysis)
+            changed |= set(previous[1]) ^ set(colors)
+            sched = getattr(self, "_scheduler", None)
+            states = sched.page_scan_states() if sched is not None and sched.page_count > 0 else None
+            for page in changed:
+                row = self._row_for_page(page)
+                if row is not None:
+                    state, text = self._status_for_page(
+                        page, states=states if states is not None else [],
+                        active=(analysis, colors))
+                    self._set_page_status(row, state, text)
+        except RuntimeError:
+            return
+
+    def _status_for_page(self, page, states=None, active=None):
+        state, text = self._base_status_for_page(page, states=states)
+        if active is None:
+            active = (self._analysis_active_pages(), self._color_active_pages())
+        analysis, colors = active
+        number = int(page)
+        if number in analysis:
+            # A page past its first pass is still being analyzed when its full
+            # scan runs, although the scheduler records the first pass.
+            if state == "measuring":
+                return state, text
+            return "analyzing", None
+        if number in colors:
+            return "checking_colors", None
+        if state == "done" and (getattr(self, "_manual_running", False)
+                                or getattr(self, "_color_wait", False)):
+            win = self._color_win()
+            if win is not None and getattr(win, "fileName", ""):
+                known = getattr(win, "_toblack_inspect", None)
+                if isinstance(known, dict) and (number - 1) not in known and not getattr(
+                        win, "_color_analysis_failed", False):
+                    return "waiting_colors", None
+        return state, text
+
+    def _base_status_for_page(self, page, states=None):
         rec = (self._pages or {}).get(int(page))
         sched = getattr(self, "_scheduler", None)
         state = None
@@ -3147,10 +3351,25 @@ class AnalysisPanel(QDockWidget):
             dark = QBrush(QColor(_ROW_TEXT))
             for col in range(row.columnCount()):
                 row.setData(col, fg, dark)
+        active = kind == "analyzing"
+        was_active = row.data(0, _ACTIVE_FONT_KEY) == "1"
+        if active != was_active:
+            row.setData(0, _ACTIVE_FONT_KEY, "1" if active else "")
+            for col in range(row.columnCount()):
+                if active:
+                    font = QFont(self.tree.font())
+                    font.setBold(True)
+                    row.setFont(col, font)
+                else:
+                    row.setData(col, _FONT_ROLE, None)
 
     def _row_tint_kind(self, state):
         """'queued', 'analyzing', or None for a page row in this state."""
         running = bool(getattr(self, "_manual_running", False))
+        if state == "checking_colors":
+            return "analyzing"
+        if state == "waiting_colors":
+            return "queued"
         if state == "queued" or (state == "first_pass" and running):
             return "queued"
         if state in _ACTIVE_STATES and running:
@@ -3165,12 +3384,14 @@ class AnalysisPanel(QDockWidget):
         states = None
         if sched is not None and sched.page_count > 0:
             states = sched.page_scan_states()   # once, not once per row
+        active = (self._analysis_active_pages(), self._color_active_pages())
         for i in range(self.tree.topLevelItemCount()):
             row = self.tree.topLevelItem(i)
             page = self._page_of(row)
             if not page:
                 continue
-            state, text = self._status_for_page(page, states=states)
+            state, text = self._status_for_page(
+                page, states=states if states is not None else [], active=active)
             self._set_page_status(row, state, text)
         self._fit_content_columns()
 
