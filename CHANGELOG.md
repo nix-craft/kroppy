@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-30
 
+- **Fix:** The control command inspect no longer counts references back to parent objects, such as the main window, in a child object's size; it lists those back-references and marks them. It also reports correctly when the result limit leaves out children.
+
 - **Fix:** The Analysis panel now clearly marks every page being analyzed, measured, or checked for color, with a bright teal row, dark teal border, and bold black text, including when the row is selected. Previously most pages ran their full analysis after a quick first pass and stayed light violet as if they were still queued, and the pale teal used elsewhere was hidden on selected rows. Queued pages remain light violet; an analyzed page still waiting for its color check says "waiting for colors".
 
 - **Fix:** Opening the Analysis panel lists every page again, each marked "not analyzed" until Analyze all runs, or with its earlier results if analysis already ran. Since analysis became manual, page rows were only created when Analyze all started, so the panel opened blank. Opening the panel still does not start any analysis.
