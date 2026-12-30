@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-30
 
+- **Fix:** Packaged builds made from a shallow clone (as in CI, which checks out only the latest commit) now fetch the full history first, so the bundled changelog can list every commit made after CHANGELOG.md was last updated. If the fetch fails or takes too long, the build continues as before.
+
 - **Feature:** The changelog in Help → View Changelog stays current on every build. It shows the entries written here, then any commits made after the last update of this file, grouped by date. When kroppy runs from a source checkout and there are uncommitted changes, an **Uncommitted changes** section at the top lists the changed files with their added and removed line counts, plus a description if one is given in the `KROPPY_CHANGELOG_NOTES` environment variable or a `CHANGELOG.local.md` file. Packaged builds include the combined changelog as it was when they were built, including any later commits that did not update this file.
 
 - **Feature:** The color scan for Flatten to black now runs only when you ask for it. Opening a file no longer scans it. Opening the Advanced tab checks only the page on screen. A **Scan colors** button in the Vector colors group scans the whole file; while it runs, the button shows progress and turns into Stop, and clicking it stops the scan but keeps what it found. The next click continues from there. Flatten all pages turns on once the scan finds a page with color.

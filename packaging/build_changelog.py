@@ -9,12 +9,44 @@ when it is not running from a git checkout.
 """
 import argparse
 import os
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from krop import changelog  # noqa: E402
+
+
+UNSHALLOW_TIMEOUT = 120
+
+
+def unshallow_if_needed(root, timeout=UNSHALLOW_TIMEOUT):
+    """Fetch the full history when root is a shallow clone (CI uses depth 1).
+
+    Returns a short status string. Any failure (no network, timeout, no git)
+    is reported but never stops the build.
+    """
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        proc = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--is-shallow-repository"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+            env=env, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0 or proc.stdout.decode("utf-8", "replace").strip() != "true":
+            return "not shallow"
+        proc = subprocess.run(
+            ["git", "-C", root, "fetch", "--unshallow", "--quiet"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+            env=env, stdin=subprocess.DEVNULL)
+        if proc.returncode != 0:
+            return "unshallow failed: %s" % proc.stderr.decode("utf-8", "replace").strip()[:200]
+        return "unshallowed"
+    except subprocess.TimeoutExpired:
+        return "unshallow timed out"
+    except (OSError, subprocess.SubprocessError) as err:
+        return "unshallow failed: %s" % err
 
 
 def main(argv=None):
@@ -26,6 +58,10 @@ def main(argv=None):
                         help="leave out the Uncommitted changes section")
     args = parser.parse_args(argv)
     root = ROOT if os.path.exists(os.path.join(ROOT, ".git")) else None
+    if root:
+        status = unshallow_if_needed(root)
+        if status != "not shallow":
+            print("changelog: %s" % status)
     text = changelog.combined_changelog(
         root=root, path=os.path.join(ROOT, "CHANGELOG.md"),
         include_uncommitted=not args.no_uncommitted)
