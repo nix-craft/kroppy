@@ -34,6 +34,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import zlib
 
 # Mean absolute error on a 0-255 scale. See the module docstring.
@@ -942,7 +943,7 @@ def encode_file_image(path, xref, target_id, stored_bytes, filt):
     """
     import os
     import threading
-    from krop.pdfimage import cached_entry
+    from krop.pdfimage import cached_entry, cached_encoded
     stored = int(stored_bytes or 0)
     target_id = str(target_id)
     if target_id == "keep":
@@ -952,7 +953,8 @@ def encode_file_image(path, xref, target_id, stored_bytes, filt):
         lock = _encode_lock()
         with lock:
             hit = cached_entry(path, xref, target_id)
-            if hit is not None:
+            if hit is not None and (hit.get("refused") or
+                                    cached_encoded(path, xref, target_id) is not None):
                 return hit
             waiter = _ENCODE_WAIT.get(key)
             if waiter is None:
@@ -1069,8 +1071,51 @@ def cleanup_file_image(path, xref, target_id, stored_bytes, filt, opts, dpi=600)
     return {"cleanup": stats, "encoded": out, "entry": entry}
 
 
-_PIXELS = {}
-_STREAMS = {}
+from collections import OrderedDict as _OrderedDict
+
+# Decoded sources, least recently used first out, under byte budgets.
+_PIXELS = _OrderedDict()
+_STREAMS = _OrderedDict()
+_SOURCE_LOCK = threading.Lock()
+PIXELS_BUDGET = 256 * 1024 * 1024
+STREAMS_BUDGET = 128 * 1024 * 1024
+
+
+def _source_bytes(v):
+    if v is None:
+        return 0
+    n = getattr(v, "nbytes", None)
+    if isinstance(n, int):
+        return n
+    if isinstance(v, dict):
+        return sum(_source_bytes(x) for x in v.values())
+    if isinstance(v, (bytes, bytearray)):
+        return len(v)
+    return 64
+
+
+def _lru_put(cache, key, value, budget):
+    with _SOURCE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        total = sum(_source_bytes(v) for v in cache.values())
+        while total > budget and len(cache) > 1:
+            _k, old = cache.popitem(last=False)
+            total -= _source_bytes(old)
+
+
+def _lru_get(cache, key):
+    with _SOURCE_LOCK:
+        if key not in cache:
+            return False, None
+        cache.move_to_end(key)
+        return True, cache[key]
+
+
+def clear_source_caches():
+    with _SOURCE_LOCK:
+        _PIXELS.clear()
+        _STREAMS.clear()
 
 
 def _load_xref_array(path, xref):
@@ -1079,8 +1124,8 @@ def _load_xref_array(path, xref):
     import numpy as np
     import pymupdf
     key = (os.path.abspath(path), int(xref))
-    hit = _PIXELS.get(key)
-    if hit is not None:
+    found, hit = _lru_get(_PIXELS, key)
+    if found and hit is not None:
         return hit
     doc = pymupdf.open(path)
     try:
@@ -1094,7 +1139,7 @@ def _load_xref_array(path, xref):
         arr = np.array(arr.reshape(pix.h, pix.stride)[:, :pix.w * n].reshape(pix.h, pix.w, n), dtype=np.uint8, copy=True)
         if n == 1:
             arr = arr[:, :, 0]
-        _PIXELS[key] = arr
+        _lru_put(_PIXELS, key, arr, PIXELS_BUDGET)
         return arr
     finally:
         doc.close()
@@ -1104,12 +1149,13 @@ def cached_source_stream(path, xref):
     """Raw image stream, decoded once per xref. None if it cannot be read."""
     import os
     key = (os.path.abspath(path), int(xref))
-    if key in _STREAMS:
-        return _STREAMS[key]
+    found, hit = _lru_get(_STREAMS, key)
+    if found:
+        return hit
     try:
         from krop.desky import source_stream
         src = source_stream(path, xref)
     except Exception:
         src = None
-    _STREAMS[key] = src
+    _lru_put(_STREAMS, key, src, STREAMS_BUDGET)
     return src

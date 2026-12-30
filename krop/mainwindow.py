@@ -689,8 +689,9 @@ class MainWindow(QMainWindow):
                             "Please check the file and its permissions."))
             self.setWindowFilePath(fileName if self.fileName else '')
             try:
-                from krop.pdfimage import clear_applied_cleanup
+                from krop.pdfimage import clear_applied_cleanup, clear_file_caches
                 clear_applied_cleanup()
+                clear_file_caches()
             except Exception:
                 pass
             try:

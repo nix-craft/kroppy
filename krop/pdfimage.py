@@ -13,11 +13,17 @@ viewer on Ubuntu 22.04's pip-installed PyMuPDF.
 import os
 import threading
 import zlib
+from collections import OrderedDict
 
 MIN_PYMUPDF = (1, 24)
 
-# (path, xref, target) -> {"data", "keys", "codec", "entry"}
-_CACHE = {}
+# (path, xref, target) -> {"encoded", "entry", "stages", "nbytes"}
+# Encoded payloads are kept compressed-plane form and under a byte budget
+# (least recently used payloads are dropped first; the small measurement
+# entry stays). A dropped payload is encoded again when it is needed.
+_CACHE = OrderedDict()
+_CACHE_LOCK = threading.RLock()
+CACHE_BUDGET = 512 * 1024 * 1024
 
 
 def pymupdf_version():
@@ -77,17 +83,117 @@ def _cache_key(path, xref, target):
     return (os.path.abspath(path), int(xref), str(target))
 
 
+_PLANE_KEYS = ("plane", "plane_raw")
+
+
+def _pack_planes(stored):
+    """Store decoded planes zlib-compressed; they are restored on use."""
+    for key in _PLANE_KEYS:
+        arr = stored.get(key)
+        if arr is None or not hasattr(arr, "tobytes"):
+            continue
+        try:
+            import numpy as np
+            a = np.ascontiguousarray(arr)
+            stored[key + "_z"] = zlib.compress(a.tobytes(), 1)
+            stored[key + "_shape"] = tuple(int(x) for x in a.shape)
+            stored[key + "_dtype"] = a.dtype.str
+            stored.pop(key, None)
+        except Exception:
+            pass
+    # flate_raw is exactly zlib.decompress(data); restored on save.
+    if stored.get("flate_raw") is not None and stored.get("data") and \
+            str((stored.get("keys") or {}).get("Filter") or "") == "/FlateDecode":
+        stored.pop("flate_raw", None)
+        stored["_flate_dropped"] = True
+
+
+def unpack_planes(encoded):
+    """Return a shallow copy of a stored encoding with its planes restored."""
+    if not isinstance(encoded, dict):
+        return encoded
+    out = dict(encoded)
+    for key in _PLANE_KEYS:
+        z = out.get(key + "_z")
+        if out.get(key) is None and z is not None:
+            try:
+                import numpy as np
+                arr = np.frombuffer(zlib.decompress(z), dtype=np.dtype(out[key + "_dtype"]))
+                out[key] = np.array(arr.reshape(out[key + "_shape"]), copy=True)
+            except Exception:
+                pass
+    if out.get("_flate_dropped") and out.get("flate_raw") is None and out.get("data"):
+        try:
+            out["flate_raw"] = zlib.decompress(out["data"])
+        except Exception:
+            pass
+    return out
+
+
+def _nbytes(obj, depth=0):
+    if obj is None or depth > 4:
+        return 0
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return len(obj)
+    n = getattr(obj, "nbytes", None)
+    if isinstance(n, int):
+        return n
+    if isinstance(obj, dict):
+        return sum(_nbytes(v, depth + 1) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return sum(_nbytes(v, depth + 1) for v in obj)
+    return 64
+
+
+def _cache_bytes_locked():
+    return sum(int(it.get("nbytes") or 0) for it in _CACHE.values())
+
+
+def _trim_cache_locked(protect=None):
+    total = _cache_bytes_locked()
+    if total <= CACHE_BUDGET:
+        return
+    for key, it in list(_CACHE.items()):
+        if total <= CACHE_BUDGET:
+            break
+        if key == protect or it.get("encoded") is None:
+            continue
+        total -= int(it.get("nbytes") or 0)
+        it["encoded"] = None
+        it["nbytes"] = 0
+
+
 def remember(path, xref, target, encoded, entry, stages=None):
     stored = dict(encoded)
     _compact_plane(stored)
     stored.pop("recon", None)
-    _CACHE[_cache_key(path, xref, target)] = {
-        "encoded": stored, "entry": entry, "stages": list(stages or []),
-    }
+    _pack_planes(stored)
+    key = _cache_key(path, xref, target)
+    with _CACHE_LOCK:
+        _CACHE[key] = {
+            "encoded": stored, "entry": entry, "stages": list(stages or []),
+            "nbytes": _nbytes(stored),
+        }
+        _CACHE.move_to_end(key)
+        _trim_cache_locked(protect=key)
 
 
 def _plain_cached(path, xref, target):
-    return _CACHE.get(_cache_key(path, xref, target))
+    key = _cache_key(path, xref, target)
+    with _CACHE_LOCK:
+        item = _CACHE.get(key)
+        if item is not None and item.get("encoded") is not None:
+            _CACHE.move_to_end(key)
+        return item
+
+
+def payload_cached(path, xref, target):
+    """True when the plain encoded payload for this target is still held."""
+    try:
+        item = _plain_cached(path, xref, target)
+    except Exception:
+        return False
+    return item is not None and item.get("encoded") is not None
 
 
 def cached_entry(path, xref, target, applied=True):
@@ -105,7 +211,9 @@ def cached_encoded(path, xref, target, applied=True):
         if rec and _applied_fits(rec, target):
             return rec.get("encoded")
     item = _plain_cached(path, xref, target)
-    return None if item is None else item.get("encoded")
+    if item is None or item.get("encoded") is None:
+        return None
+    return unpack_planes(item.get("encoded"))
 
 
 def cached_stages(path, xref, target):
@@ -149,15 +257,23 @@ def get_applied_cleanup(path, xref):
         return None
     with _APPLIED_LOCK:
         rec = _APPLIED.get(key)
-        return None if rec is None else dict(rec)
+        rec = None if rec is None else dict(rec)
+    if rec is not None and isinstance(rec.get("encoded"), dict):
+        rec["encoded"] = unpack_planes(rec["encoded"])
+    return rec
 
 
 def set_applied_cleanup(path, xref, record):
     if path is None or xref is None or not record:
         return
     key = _applied_key(path, xref)
+    record = dict(record)
+    if isinstance(record.get("encoded"), dict):
+        enc = dict(record["encoded"])
+        _pack_planes(enc)
+        record["encoded"] = enc
     with _APPLIED_LOCK:
-        _APPLIED[key] = dict(record)
+        _APPLIED[key] = record
 
 
 def drop_applied_cleanup(path, xref):
@@ -189,7 +305,40 @@ _SAVE = {}
 def arm_save(sha, encoded):
     """Remember one chosen encoding so save can write those exact bytes."""
     if sha and encoded and encoded.get("data"):
-        _SAVE[str(sha)] = encoded
+        enc = dict(encoded)
+        _pack_planes(enc)
+        _SAVE[str(sha)] = enc
+
+
+def release_heavy_caches(close_live=False):
+    """Free decoded sources and working copies that analysis or save no longer needs.
+
+    Encoded payloads and measurement entries stay (they are budgeted).
+    """
+    try:
+        from krop import imagetarget
+        imagetarget.clear_source_caches()
+    except Exception:
+        pass
+    if close_live:
+        with _live_lock():
+            live = list(_LIVE.values())
+            _LIVE.clear()
+        for wc in live:
+            try:
+                if wc.doc is not None:
+                    wc.doc.close()
+                wc.doc = None
+            except Exception:
+                pass
+
+
+def clear_file_caches():
+    """A new file was opened: drop everything remembered for earlier files."""
+    with _CACHE_LOCK:
+        _CACHE.clear()
+    _SAVE.clear()
+    release_heavy_caches(close_live=True)
 
 
 def apply_cached_choices(output_path, dedup=False):
@@ -204,25 +353,28 @@ def apply_cached_choices(output_path, dedup=False):
     from krop.desky import dedup as dedup_images
     pdf = pikepdf.open(output_path, allow_overwriting_input=True)
     n = 0
-    if _SAVE:
-        import hashlib
-        name = pikepdf.Name
-        for obj in pdf.objects:
-            if not isinstance(obj, pikepdf.Stream):
-                continue
-            if str(obj.get("/Subtype")) != "/Image":
-                continue
-            sha = hashlib.sha256(obj.read_raw_bytes()).hexdigest()
-            enc = _SAVE.get(sha)
-            if not enc:
-                continue
-            _install_pikepdf(obj, _flate_for_save(enc), name)
-            n += 1
-    if dedup:
-        dedup_images(pdf)
-    if n or dedup:
-        pdf.save(output_path)
-    pdf.close()
+    try:
+        if _SAVE:
+            import hashlib
+            name = pikepdf.Name
+            for obj in pdf.objects:
+                if not isinstance(obj, pikepdf.Stream):
+                    continue
+                if str(obj.get("/Subtype")) != "/Image":
+                    continue
+                sha = hashlib.sha256(obj.read_raw_bytes()).hexdigest()
+                enc = _SAVE.get(sha)
+                if not enc:
+                    continue
+                _install_pikepdf(obj, _flate_for_save(unpack_planes(enc)), name)
+                n += 1
+        if dedup:
+            dedup_images(pdf)
+        if n or dedup:
+            pdf.save(output_path)
+    finally:
+        pdf.close()
+        _SAVE.clear()
     return n
 
 
@@ -323,6 +475,7 @@ def apply_targets_to_file(output_path, plan, source_pages=None, dedup=False, pro
     from krop.activitylog import log
     from krop.imagetarget import encode_file_image
 
+    release_heavy_caches()
     before_size = os.path.getsize(output_path) if os.path.isfile(output_path) else 0
     images = list_file_images(output_path)
     log("SAVE", "apply targets file=%s size=%s (%d bytes) images=%d plan=%d" % (
@@ -579,6 +732,8 @@ def crop_cached_encoding(cached, rect, target):
         from krop.desky import encode_bilevel_plane, flate_best, pack_indexed, _image_keys, _parms_pdf, _blob
     except Exception:
         return None
+    if cached.get("plane") is None and cached.get("plane_z") is not None:
+        cached = unpack_planes(cached)
     plane = cached.get("plane")
     if plane is None:
         _compact_plane(cached)
