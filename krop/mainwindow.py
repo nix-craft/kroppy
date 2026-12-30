@@ -1815,8 +1815,9 @@ class MainWindow(QMainWindow):
 
     def _on_viewer_page_changed(self):
         try:
-            from krop.textgroups import sync_toblack_actions
+            from krop.textgroups import sync_toblack_actions, follow_color_page
             sync_toblack_actions(self)
+            follow_color_page(self)
         except Exception:
             pass
 

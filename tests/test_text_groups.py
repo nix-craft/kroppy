@@ -187,6 +187,7 @@ def test_text_group_buttons_hint_and_find_flow(qapp, tmp_path):
     src = _text_pdf(tmp_path)
     w.openFile(src, False)
     qapp.processEvents()
+    w.btnColorScan.click()
     wait_color_scan(w, qapp)
     assert not w.btnRegexFind.isEnabled()
     assert "regular expression" in w.labelRegexHint.text()
@@ -320,6 +321,7 @@ def test_toblack_buttons_preview_and_save(qapp, tmp_path):
     before = open(src, "rb").read()
     w.openFile(src, False)
     qapp.processEvents()
+    w.btnColorScan.click()
     wait_color_scan(w, qapp)
     assert w.btnToBlackPage.isEnabled() and w.btnToBlackAll.isEnabled()
     assert not w.labelToBlackHint.isVisible() or w.labelToBlackHint.text() == ""
@@ -379,6 +381,7 @@ def test_toblack_buttons_preview_and_save(qapp, tmp_path):
     # Reopening the source starts clean.
     w.openFile(src, False)
     qapp.processEvents()
+    w.btnColorScan.click()
     wait_color_scan(w, qapp)
     assert _pixel(w.viewer._pdfdoc, 0, 70, 70) == (255, 0, 0)
     assert w.btnToBlackPage.isEnabled() and w.btnToBlackAll.isEnabled()
@@ -395,6 +398,7 @@ def test_toblack_save_only_flattened_pages(qapp, tmp_path):
     src = _color_pdf(tmp_path, "only.pdf")
     w.openFile(src, False)
     qapp.processEvents()
+    w.btnColorScan.click()
     wait_color_scan(w, qapp)
     w.btnToBlackPage.click()  # page 1 only
     qapp.processEvents()

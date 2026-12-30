@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Background scan for colored vector ops (Flatten to black), in page chunks.
 
-Opening a file only starts this job; it never blocks the window. Chunks go to
+The Scan colors button starts this job; it never blocks the window. Chunks go to
 idle workers of the analysis process pool (see workpool), at most one chunk
 in flight while page scans keep the pool busy, so analysis is not starved.
 Without a pool (one worker, or the pool is not up yet) chunks run on this
@@ -16,7 +16,6 @@ from krop.qt import QObject, pyqtSignal
 
 NEAR = 8           # pages either side of the focus page scanned first
 CHUNK = 4          # pages per pool job
-POOL_WAIT = 8.0    # seconds to wait for the analysis pool before going in-thread
 
 # Scans keep a reference here until their thread is done, so a scan whose
 # window was closed is never deleted while its thread can still emit.
@@ -138,15 +137,8 @@ class ColorScan(QObject):
         want = int(self.workers or workpool.default_worker_count())
         if want <= 1:
             return None, 0
-        deadline = time.monotonic() + POOL_WAIT
-        while not self.cancelled():
-            pool, size = workpool.current_pool()
-            if pool is not None:
-                return pool, size
-            if time.monotonic() > deadline:
-                return None, 0
-            time.sleep(0.05)
-        return None, 0
+        # Analysis is manual now, so the pool may never start: do not wait for it.
+        return workpool.current_pool()
 
     def _dispatch(self):
         pool, size = self._pool()

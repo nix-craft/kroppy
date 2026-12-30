@@ -133,6 +133,7 @@ def test_window_stale_generation_dropped(qapp, tmp_path, monkeypatch):
     w = _window(qapp)
     try:
         w.openFile(src, False)
+        refresh_toblack_inspect(w)          # Scan colors
         old_gen = w._toblack_gen
         old_scan = w._toblack_scan
         assert old_scan is not None and w._toblack_scan_state == "running"
@@ -165,6 +166,7 @@ def test_window_progress_hint_and_cancel(qapp, tmp_path, monkeypatch):
     w = _window(qapp)
     try:
         w.openFile(src, False)
+        w.btnColorScan.click()
         qapp.processEvents()
         assert w._color_progress_box is not None
         assert not w._color_progress_box.isHidden()
@@ -180,13 +182,14 @@ def test_window_progress_hint_and_cancel(qapp, tmp_path, monkeypatch):
             time.sleep(0.005)
         assert _page_has_color(w, 0) is True
         assert w.btnToBlackPage.isEnabled()
-        assert not w.btnToBlackAll.isEnabled()
+        # One colored page is enough to enable Flatten all pages.
+        assert w.btnToBlackAll.isEnabled()
+        assert "found so far" in w.btnToBlackAll.toolTip()
         w.btnColorScanCancel.click()
         qapp.processEvents()
         assert w._toblack_scan_state == "cancelled"
         assert w._color_progress_box.isHidden()
-        assert not w.btnToBlackAll.isEnabled()
-        assert "cancelled" in w.btnToBlackAll.toolTip()
+        assert w.btnColorScan.text() == "Scan colors"
     finally:
         w.close()
         qapp.processEvents()
@@ -204,7 +207,8 @@ def test_open_big_file_returns_quickly(qapp, tmp_path):
         assert w.viewer._images[0] is not None
         assert rendered <= 2
         assert took < 3.0, "openFile took %.2fs" % took
-        assert w._toblack_scan_state == "running"
+        assert w._toblack_scan_state == "idle"
+        assert getattr(w, "_toblack_scan", None) is None
     finally:
         w.close()
         qapp.processEvents()
