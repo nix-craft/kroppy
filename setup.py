@@ -30,6 +30,27 @@ class build_py_with_changelog(build_py):
             print("changelog: could not build the combined changelog: %s" % err)
 
 
+
+try:
+    from setuptools.command.editable_wheel import editable_wheel
+except ImportError:  # older setuptools: no editable wheel step
+    editable_wheel = None
+
+if editable_wheel is not None:
+    class editable_wheel_with_changelog(editable_wheel):
+        """Editable installs run from the checkout, which reads git live."""
+
+        def run(self):
+            editable_wheel.run(self)
+            try:
+                import sys
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                from packaging.build_changelog import main as build_changelog
+                build_changelog([])
+            except Exception as err:
+                print("changelog: could not build the combined changelog: %s" % err)
+
+
 # Automatically determine version from first line of ChangeLog file
 import os
 import re
@@ -54,7 +75,10 @@ setup(
         license = 'GPL-3.0-or-later',
         keywords = 'pdf crop ereader',
         packages = ['krop'],
-        cmdclass = {'build_py': build_py_with_changelog},
+        cmdclass = dict(
+            {'build_py': build_py_with_changelog},
+            **({'editable_wheel': editable_wheel_with_changelog} if editable_wheel is not None else {}),
+        ),
         # PyQt6 is the GUI. pymupdf crops, renders, and analyzes.
         # pikepdf and numpy are required by analysis and by hard-crop.
         # Pillow is required by hard-crop (CCITT and JPEG pixels).
