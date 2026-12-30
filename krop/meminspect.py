@@ -189,8 +189,46 @@ def _qt_image_bytes(obj):
     return w * h * bpp
 
 
+# Attribute names that usually point back to the object that owns this one.
+_OWNER_ATTRS = frozenset((
+    "parent", "_parent", "parent_widget", "_parent_widget", "parentWidget",
+    "parent_item", "_parent_item", "parentItem", "owner", "_owner",
+    "mainwindow", "_mainwindow", "main_window", "_main_window",
+    "win", "_win", "window", "_window",
+))
+# Other attributes are owners when the target also holds the referring object.
+_PEER_OWNER_ATTRS = frozenset((
+    "viewer", "view", "_view", "panel", "_panel", "scene", "_scene",
+    "controller", "_controller", "server", "_server", "dock", "_dock",
+))
+_MAX_BACKREFS = 50
+
+
+def _join(label):
+    label = str(label)
+    if label.startswith("[") and label.endswith("]"):
+        return label
+    return "." + label
+
+
+def _owner_reference(label, current, child):
+    """True for a named reference from an object to its parent or owner."""
+    if isinstance(current, (dict, list, tuple, set, frozenset)):
+        return False
+    if isinstance(child, _ATOMS) or child is None:
+        return False
+    if label in _OWNER_ATTRS:
+        return not isinstance(child, (dict, list, tuple, set, frozenset))
+    if label in _PEER_OWNER_ATTRS:
+        cid = id(current)
+        for value in _instance_dict(child).values():
+            if id(value) == cid:
+                return True
+    return False
+
+
 class _Sizer(object):
-    def __init__(self, deadline, max_nodes=300000, max_depth=40):
+    def __init__(self, deadline, max_nodes=300000, max_depth=40, blocked=None):
         self.deadline = deadline
         self.max_nodes = max_nodes
         self.max_depth = max_depth
@@ -198,8 +236,40 @@ class _Sizer(object):
         self.buffers = set()
         self.nodes = 0
         self.truncated = False
+        # blocked maps id -> object; None keeps plain sizing for cache reports.
+        self.blocked = blocked
+        self.back_references = []
+        self.back_reference_count = 0
+        self._on_stack = set()
+
+    def _back(self, obj):
+        self.back_reference_count += 1
+        if len(self.back_references) < _MAX_BACKREFS:
+            path = ""
+            for _oid, label in self._path:
+                path += _join(label) if path or _join(label).startswith("[") else str(label)
+            self.back_references.append({
+                "path": path,
+                "type": type(obj).__name__,
+                "back_reference": True,
+            })
+        return 0
 
     def size(self, obj, depth):
+        if self.blocked is None:
+            return self._size(obj, depth)
+        if not hasattr(self, "_path"):
+            self._path = []
+        oid = id(obj)
+        if not isinstance(obj, _ATOMS) and (oid in self.blocked or oid in self._on_stack):
+            return self._back(obj)
+        self._on_stack.add(oid)
+        try:
+            return self._size(obj, depth)
+        finally:
+            self._on_stack.discard(oid)
+
+    def _size(self, obj, depth):
         if self.nodes >= self.max_nodes or ((self.nodes & 511) == 0 and time.monotonic() > self.deadline):
             self.truncated = True
             return 0
@@ -230,8 +300,19 @@ class _Sizer(object):
             self.truncated = True
             return own
         total = own
-        for _label, child in _children_of(obj):
-            total += self.size(child, depth + 1)
+        if self.blocked is None:
+            for _label, child in _children_of(obj):
+                total += self.size(child, depth + 1)
+            return total
+        for label, child in _children_of(obj):
+            self._path.append((id(child), label))
+            try:
+                if _owner_reference(label, obj, child):
+                    self._back(child)
+                else:
+                    total += self.size(child, depth + 1)
+            finally:
+                self._path.pop()
         return total
 
 
@@ -515,7 +596,9 @@ def inspect(window, path="", limit=30, time_limit=1.5):
     shown = []
     steps = parse_path(path)
     idx = 0
+    ancestors = []
     while idx < len(steps):
+        ancestors.append(obj)
         kind, value = steps[idx]
         if kind == "attr" and isinstance(obj, dict) and idx + 1 < len(steps) \
                 and steps[idx + 1][0] == "attr":
@@ -536,32 +619,64 @@ def inspect(window, path="", limit=30, time_limit=1.5):
     kids = list(rootmap.items()) if is_root else _children_of(obj)
     rows = []
     truncated = False
+
+    def make_sizer(start, when):
+        blocked = {id(x): x for x in ancestors}
+        if window is not None and start is not window:
+            blocked[id(window)] = window
+        return _Sizer(when, blocked=blocked)
+
+    all_back = []
+    back_count = 0
     for label, child in kids:
         if time.monotonic() > deadline:
             truncated = True
             break
-        sizer = _Sizer(deadline)
+        sizer = make_sizer(child, deadline)
+        direct = False
+        if not is_root and not isinstance(child, _ATOMS):
+            # Each child is below the inspected object, so a reference back to it
+            # is also a back-reference.
+            sizer.blocked[id(obj)] = obj
+            direct = (child is obj or any(child is x for x in ancestors)
+                      or (window is not None and child is window)
+                      or _owner_reference(label, obj, child))
+            if direct:
+                sizer.blocked[id(child)] = child
+        sizer._path = [(id(child), label)]
         size = sizer.size(child, 0)
         truncated = truncated or sizer.truncated
-        rows.append({
+        row = {
             "name": label,
             "type": type(child).__name__,
             "len": _length(child),
             "size": size,
             "value": _short(child) if isinstance(child, _ATOMS) else None,
-        })
+        }
+        if direct:
+            row["back_reference"] = True
+        elif sizer.back_references:
+            row["back_references"] = sizer.back_references
+        back_count += sizer.back_reference_count
+        for ref in sizer.back_references:
+            if len(all_back) < _MAX_BACKREFS:
+                all_back.append(ref)
+        rows.append(row)
     rows.sort(key=lambda r: r["size"], reverse=True)
-    sizer = _Sizer(deadline + 0.5)
+    sizer = make_sizer(obj, deadline + 0.5)
     total = sum(r["size"] for r in rows) if is_root else sizer.size(obj, 0)
+    items = rows[:limit]
     return {
         "path": ".".join(shown),
         "type": "roots" if is_root else type(obj).__name__,
         "len": len(rootmap) if is_root else _length(obj),
         "size": total,
         "children": len(kids),
-        "shown": min(limit, len(rows)),
-        "items": rows[:limit],
-        "truncated": bool(truncated or sizer.truncated),
+        "shown": len(items),
+        "items": items,
+        "back_references": all_back,
+        "back_reference_count": back_count,
+        "truncated": bool(truncated or sizer.truncated or len(items) < len(kids)),
         "elapsed_ms": int((time.monotonic() - start) * 1000),
         "units": "bytes",
     }

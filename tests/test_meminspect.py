@@ -156,3 +156,96 @@ def test_control_memory_inspect_help(window, qapp, short_runtime):
     assert {"memory", "inspect", "help", "state"} <= cmds
     assert build_args("inspect", ["window", "5"]) == {"path": "window", "limit": 5}
     assert build_args("memory", []) == {}
+
+
+def test_inspect_excludes_and_lists_back_references():
+    class W(object):
+        pass
+
+    w = W()
+    viewer = Node()
+    selections = Node()
+    helper = Node()
+    w.viewer_data = viewer
+    w.big = b"x" * 200000
+    w.helper = helper
+    viewer.back = w                 # ancestor, independent of the attribute name
+    viewer.child = selections
+    selections.back = viewer        # nested ancestor
+    selections.data = b"y" * 1000
+    helper.owner = Node()           # owner that was not on the inspected path
+    helper.owner.data = b"z" * 300000
+
+    rep = meminspect.inspect(w, "window", limit=50)
+    items = {i["name"]: i for i in rep["items"]}
+    assert items["viewer_data"]["size"] < 10000
+    assert items["helper"]["size"] < 10000
+    assert 200000 <= rep["size"] < 220000
+    refs = {r["path"] for r in rep["back_references"]}
+    assert {"viewer_data.back", "viewer_data.child.back", "helper.owner"} <= refs
+
+    rep = meminspect.inspect(w, "window.viewer_data")
+    items = {i["name"]: i for i in rep["items"]}
+    assert items["back"]["back_reference"] is True
+    assert items["back"]["size"] == 0
+    assert items["child"]["size"] >= 1000
+    assert items["child"]["back_references"][0]["path"] == "child.back"
+
+    # Even when the display limit hides small rows, back-references remain listed.
+    rep = meminspect.inspect(w, "window.viewer_data", limit=1)
+    assert rep["truncated"] is True
+    assert any(r["path"] == "child.back" for r in rep["back_references"])
+
+
+def test_inspect_counts_shared_data_without_marking_it_as_back_reference():
+    class W(object):
+        pass
+
+    w = W()
+    shared = [b"s" * 5000]
+    w.first = [shared]
+    w.both = [shared, shared]
+    rep = meminspect.inspect(w, "window")
+    items = {i["name"]: i for i in rep["items"]}
+    assert 5000 <= items["both"]["size"] < 6000
+    assert rep["back_references"] == []
+    assert 5000 <= rep["size"] < 9000
+
+
+def test_inspect_truncated_reflects_display_limit_and_cycles():
+    class W(object):
+        pass
+
+    w = W()
+    w.data = list(range(5))
+    w.loop = []
+    w.loop.append(w.loop)
+    assert meminspect.inspect(w, "window.data", limit=3)["truncated"] is True
+    assert meminspect.inspect(w, "window.data", limit=5)["truncated"] is False
+    assert meminspect.inspect(w, "window.data", limit=10)["truncated"] is False
+    rep = meminspect.inspect(w, "window.loop")
+    assert rep["items"][0]["back_reference"] is True
+    assert rep["items"][0]["size"] == 0
+    assert rep["truncated"] is False
+
+
+def test_inspect_main_window_is_counted_only_from_the_window(window, qapp):
+    class Holder(object):
+        pass
+
+    holder = Holder()
+    holder.unnamed = window
+    window._inspect_test_holder = holder
+    try:
+        top = meminspect.inspect(window, "", limit=50)
+        assert {i["name"]: i for i in top["items"]}["window"]["size"] > 0
+        rep = meminspect.inspect(window, "caches")
+        assert rep["type"] == "dict"
+        rep = meminspect.inspect(window, "window", limit=200)
+        row = {i["name"]: i for i in rep["items"]}["_inspect_test_holder"]
+        assert row["size"] < 5000
+        assert row["back_references"] == [{
+            "path": "_inspect_test_holder.unnamed", "type": "MainWindow",
+            "back_reference": True}]
+    finally:
+        del window._inspect_test_holder
