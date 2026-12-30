@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-30
 
+- **Fix:** Moving between pages on large scans is responsive again. Finding where an image sits on a page no longer decodes the image, which took about half a second per lookup on a 145 MB file and now takes about 10-20 ms; the rectangles are the same, including images placed more than once, images inside Form XObjects, and rotated or cropped pages. Drawing a preview no longer scans pages from the start the slow way: rendering the preview for page 32 of that file went from about 12 s to about 0.2 s. Previews are now made only for the page on screen: queued previews for pages you have left are dropped, and a preview starts only after the page has been shown for a fifth of a second, so flipping quickly through pages does not pile up work. Previews already built stay cached, and Save still encodes every page's chosen target, including pages that were never previewed.
+
 - **Fix:** The control command inspect no longer counts references back to parent objects, such as the main window, in a child object's size; it lists those back-references and marks them. It also reports correctly when the result limit leaves out children.
 
 - **Fix:** The Analysis panel now clearly marks every page being analyzed, measured, or checked for color, with a bright teal row, dark teal border, and bold black text, including when the row is selected. Previously most pages ran their full analysis after a quick first pass and stayed light violet as if they were still queued, and the pale teal used elsewhere was hidden on selected rows. Queued pages remain light violet; an analyzed page still waiting for its color check says "waiting for colors".

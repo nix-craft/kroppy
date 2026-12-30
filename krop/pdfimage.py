@@ -1232,14 +1232,8 @@ def _clip_rgb(page, dpi, rect):
 
 
 def _placement(doc, xref):
-    for i, page in enumerate(doc):
-        try:
-            rects = page.get_image_rects(int(xref))
-        except Exception:
-            rects = []
-        if rects:
-            return i, rects[0]
-    return 0, None
+    from krop.imagerects import find_placement
+    return find_placement(doc, xref)
 
 
 def render_page_array(path, xref, encoded, dpi=96):
@@ -1299,17 +1293,7 @@ def render_placed_image(path, xref, encoded, dpi=96):
     wc = WorkingCopy(path)
     try:
         wc.rebuild({int(xref): "placed"}, {(int(xref), "placed"): encoded})
-        page_i = 0
-        rect = None
-        for i, page in enumerate(wc.doc):
-            try:
-                rects = page.get_image_rects(int(xref))
-            except Exception:
-                rects = []
-            if rects:
-                page_i = i
-                rect = rects[0]
-                break
+        page_i, rect = _placement(wc.doc, xref)
         dpi_i = int(round(float(dpi)))
         pix = wc.doc[page_i].get_pixmap(alpha=False, dpi=dpi_i)
         raw = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.stride)[:, :pix.w * pix.n]

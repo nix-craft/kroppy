@@ -926,7 +926,8 @@ class AbstractViewerItem(QGraphicsItem):
         if page is None or not hasattr(page, "get_image_rects"):
             return []
         try:
-            raw = page.get_image_rects(int(xref))
+            from krop.imagerects import image_rects
+            raw = image_rects(page, int(xref))
         except Exception:
             return []
         tuples = []

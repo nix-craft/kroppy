@@ -1587,7 +1587,31 @@ class AnalysisPanel(QDockWidget):
         sched = getattr(self, "_scheduler", None)
         if sched is not None and sched.has_job(("preview", xref, target, rotation)):
             return True
+        if ("preview", xref, target, rotation) in (getattr(self, "_delayed_previews", None) or {}):
+            return True
         return False
+
+    # Automatic previews wait this long, so quickly flipping through pages
+    # does not start work for pages that are left straight away.
+    _preview_delay_ms = 200
+
+    def _drop_offscreen_previews(self, focus):
+        sched = getattr(self, "_scheduler", None)
+        if sched is not None and hasattr(sched, "drop_queued_previews"):
+            sched.drop_queued_previews(keep_page=int(focus))
+        pending = getattr(self, "_delayed_previews", None) or {}
+        for key in [k for k, pl in pending.items() if int(pl.get("page") or 0) != int(focus)]:
+            pending.pop(key, None)
+
+    def _start_delayed_previews(self):
+        pending = getattr(self, "_delayed_previews", None) or {}
+        self._delayed_previews = {}
+        focus = int(getattr(self._scheduler, "focus", 0) or 0)
+        for key, payload in pending.items():
+            if int(payload.get("page") or 0) != focus:
+                continue
+            self._scheduler.add(key, payload)
+        self._wake.set()
 
     def enqueue_preview(self, path, xref, target, rotation, token, priority):
         # A crop change or page turn does not change the source stream. Reuse
@@ -1643,8 +1667,19 @@ class AnalysisPanel(QDockWidget):
             self._start_p0(payload)
             self._arm_preview_watch(int(xref), str(target), token)
             return
-        self._scheduler.add(("preview", int(xref), str(target), int(rotation or 0)), payload)
-        self._wake.set()
+        key = ("preview", int(xref), str(target), int(rotation or 0))
+        delay = int(getattr(self, "_preview_delay_ms", 0) or 0)
+        if delay <= 0:
+            self._scheduler.add(key, payload)
+            self._wake.set()
+            return
+        if not hasattr(self, "_delayed_previews"):
+            self._delayed_previews = {}
+            self._preview_delay_timer = QTimer(self)
+            self._preview_delay_timer.setSingleShot(True)
+            self._preview_delay_timer.timeout.connect(self._start_delayed_previews)
+        self._delayed_previews[key] = payload
+        self._preview_delay_timer.start(delay)
 
     def _preview_edge(self, xref):
         """On-screen pixels of this image at the current zoom. None means full resolution."""
@@ -3125,6 +3160,7 @@ class AnalysisPanel(QDockWidget):
         self._follow_page = page
         if getattr(self, "_scheduler", None) is not None:
             self._scheduler.set_focus(page - 1)
+            self._drop_offscreen_previews(page - 1)
             if getattr(self, "_manual_running", False):
                 self._queue_pending_ladder()
                 self._submit_available()

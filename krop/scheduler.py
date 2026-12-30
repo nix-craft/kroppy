@@ -105,6 +105,15 @@ class Scheduler(object):
                 job = self.jobs.pop(key)
                 self.queued_pages.discard(job.get("page"))
 
+    def drop_queued_previews(self, keep_page=None):
+        """Forget queued previews that have not started, except those for keep_page."""
+        dropped = []
+        with self._lock:
+            for key in [k for k, job in self.jobs.items() if job.get("kind") == "preview"
+                        and (keep_page is None or job.get("page") != keep_page)]:
+                dropped.append(self.jobs.pop(key))
+        return dropped
+
     def drop_queued_measures(self):
         """Forget queued ladder measurements that have not started.
 
@@ -182,6 +191,10 @@ class Scheduler(object):
         if job.get("bulk"):
             # One target for every image, asked for explicitly: run it now.
             return P1
+        if kind == "preview" and page != self.focus:
+            # Previews are only for the page on screen. Pages left behind
+            # are not previewed in the background; Save encodes them.
+            return None
         if (kind in ("measure", "preview") and urgent
                 and job.get("xref") == urgent[0] and str(job.get("target")) == urgent[1]):
             return P0
