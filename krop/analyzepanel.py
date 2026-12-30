@@ -653,9 +653,48 @@ class AnalysisPanel(QDockWidget):
         except Exception as err:
             self._log_p0("analyze all failed: %r" % (err,), err)
 
+    # ---- color checks are part of Analyze all -----------------------------
+    def _color_win(self):
+        win = self.parent()
+        return win if hasattr(win, "viewer") else None
+
+    def _color_start(self):
+        win = self._color_win()
+        if win is None:
+            return
+        try:
+            from krop.textgroups import analysis_color_start
+            analysis_color_start(win)
+        except Exception:
+            pass
+
+    def _colors_pending(self):
+        win = self._color_win()
+        if win is None:
+            return False
+        try:
+            from krop.textgroups import analysis_colors_pending
+            return bool(analysis_colors_pending(win))
+        except Exception:
+            return False
+
+    def color_scan_changed(self):
+        """Color results arrived or a color scan ended."""
+        if getattr(self, "_color_wait", False) and not self._colors_pending():
+            self._color_wait = False
+            if getattr(self, "_finalized", False):
+                # Analysis was already finished; the color checks were the rest.
+                self._manual_running = False
+                self._manual_done = True
+                self._update_manual_button()
+            else:
+                self._maybe_final()
+        if getattr(self, "_manual_running", False) or getattr(self, "_color_wait", False):
+            self._update_manual_button()
+
     def toggle_analyze_all(self, *_args):
         """The Analyze all button: start or resume, or stop while running."""
-        if getattr(self, "_manual_running", False):
+        if getattr(self, "_manual_running", False) or getattr(self, "_color_wait", False):
             self.stop_manual_analysis()
         else:
             self.start_manual_analysis()
@@ -667,6 +706,18 @@ class AnalysisPanel(QDockWidget):
             return
         self._manual_running = True
         self._cancelled = False
+        if getattr(self, "_finalized", False) and getattr(self, "_manual_started", False):
+            # Analysis itself is finished; only the color checks need redoing
+            # (Keep white changed).
+            self._color_start()
+            if not self._colors_pending():
+                self._manual_running = False
+                self._manual_done = True
+            else:
+                self._color_wait = True
+            self._update_manual_button()
+            return
+        self._color_start()
         if getattr(self, "_manual_started", False) and getattr(self, "_scheduler", None) is not None \
                 and self._scheduler.page_count > 0:
             # Resume: finished pages stay; only the rest is scanned.
@@ -698,8 +749,17 @@ class AnalysisPanel(QDockWidget):
 
     def stop_manual_analysis(self):
         """Stop scanning. Finished results stay; queued page scans and queued
-        ladder measurements are dropped (measurements the user asked for stay)."""
+        ladder measurements are dropped (measurements the user asked for stay).
+        Color checks started by this run stop too; checked pages are kept."""
         self._manual_running = False
+        self._color_wait = False
+        win = self._color_win()
+        if win is not None:
+            try:
+                from krop.textgroups import analysis_color_stop
+                analysis_color_stop(win)
+            except Exception:
+                pass
         sched = getattr(self, "_scheduler", None)
         if sched is not None:
             sched.set_analyze_all(False)
@@ -720,6 +780,7 @@ class AnalysisPanel(QDockWidget):
         self._manual_prepared = False
         self._manual_started = False
         self._manual_done = False
+        self._color_wait = False
         self._path = None
         self._pages = {}
         self._data = None
@@ -756,10 +817,19 @@ class AnalysisPanel(QDockWidget):
             return 0, 0
         # A page counts as done only once it is fully scanned and measured.
         done = 0
+        known = None
+        win = self._color_win()
+        if win is not None and isinstance(getattr(win, "_toblack_inspect", None), dict):
+            known = win._toblack_inspect
         for index in range(int(sched.page_count or 0)):
             if sched.scanned.get(index) == "error":
-                done += 1
-            elif self._page_is_complete((self._pages or {}).get(index + 1)):
+                ok = True
+            else:
+                ok = self._page_is_complete((self._pages or {}).get(index + 1))
+            # A page counts once it is analyzed and its colors are checked.
+            if ok and known is not None and index not in known:
+                ok = False
+            if ok:
                 done += 1
         return done, int(sched.page_count or 0)
 
@@ -767,7 +837,7 @@ class AnalysisPanel(QDockWidget):
         button = getattr(self, "analyzeAllButton", None)
         if button is None:
             return
-        if getattr(self, "_manual_running", False):
+        if getattr(self, "_manual_running", False) or getattr(self, "_color_wait", False):
             done, total = self._manual_counts()
             text = "Stop  %d/%d" % (done, total) if total else "Stop"
             tip = "Analysis is running. Click to stop it; finished pages are kept."
@@ -1611,6 +1681,20 @@ class AnalysisPanel(QDockWidget):
             return
         self._data = {"summary": summary, "pages": pages, "images": images}
         self._finalized = True
+        if getattr(self, "_manual_running", False) and self._colors_pending():
+            # Pages are analyzed, but the color checks are not done yet.
+            win = self._color_win()
+            try:
+                from krop.textgroups import analysis_color_ensure
+                analysis_color_ensure(win)
+            except Exception:
+                pass
+            if self._colors_pending():
+                self._color_wait = True
+                self._show_summary(summary)
+                self._update_manual_button()
+                return
+        self._color_wait = False
         self._manual_running = False
         self._manual_done = True
         self._update_manual_button()

@@ -45,7 +45,7 @@ def _settle(qapp, secs=0.3):
         time.sleep(0.005)
 
 
-def test_open_does_not_scan_and_advanced_checks_current_page(qapp, tmp_path, monkeypatch):
+def test_open_does_not_scan_whole_file_and_shown_page_is_checked(qapp, tmp_path, monkeypatch):
     from krop import workpool
     from krop.mainwindow import MainWindow
     from krop.textgroups import advanced_tab_shown
@@ -64,43 +64,51 @@ def test_open_does_not_scan_and_advanced_checks_current_page(qapp, tmp_path, mon
         _show_tab(w, qapp, basic)
         assert not advanced_tab_shown(w)
         w.openFile(src, False)
-        _settle(qapp)
-        assert calls == []
-        assert w._toblack_scan_state == "idle"
-        assert getattr(w, "_toblack_scan", None) is None
-        assert not w.btnToBlackPage.isEnabled() and not w.btnToBlackAll.isEnabled()
-        assert w.btnColorScan.text() == "Scan colors" and w.btnColorScan.isEnabled()
-        box = getattr(w, "_color_progress_box", None)
-        assert box is None or box.isHidden()
-
-        # Showing the Advanced tab checks only the current page.
-        _show_tab(w, qapp, w.ui.tabAdvanced)
-        assert advanced_tab_shown(w)
+        # The shown page is checked shortly after it is drawn, on any tab.
         assert _wait_known(w, qapp, 0)
-        _settle(qapp)
+        _settle(qapp, 0.6)
         assert sorted(p for c in calls for p in c) == [0]
         assert w.btnToBlackPage.isEnabled()
         assert w.btnToBlackAll.isEnabled()          # page 0 is colored
         assert "found so far" in w.btnToBlackAll.toolTip()
         assert "1 of 12" in w.labelToBlackHint.text()
 
-        # Page changes while Advanced shows check the new page only.
+        # Page changes check the new page only, whatever tab is showing.
         w.viewer.currentPageIndex = 5
         assert _wait_known(w, qapp, 5)
-        _settle(qapp)
-        assert sorted(p for c in calls for p in c) == [0, 5]
-        assert w.btnToBlackPage.isEnabled()
-
-        # Leaving Advanced: page changes do not check anything.
-        _show_tab(w, qapp, basic)
         w.viewer.currentPageIndex = 7
-        _settle(qapp)
-        assert 7 not in w._toblack_inspect
-        # Coming back checks the page now shown.
-        _show_tab(w, qapp, w.ui.tabAdvanced)
         assert _wait_known(w, qapp, 7)
-        _settle(qapp)
+        _show_tab(w, qapp, w.ui.tabAdvanced)
+        _settle(qapp, 0.6)
         assert sorted(p for c in calls for p in c) == [0, 5, 7]
+        assert not w.btnToBlackPage.isEnabled()     # page 7 has no color
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_fast_paging_checks_only_the_page_it_stops_on(qapp, tmp_path, monkeypatch):
+    from krop import workpool
+    from krop.mainwindow import MainWindow
+    calls = []
+    real = workpool.color_scan_pages
+
+    def spy(path, pages, *a, **k):
+        calls.append(list(pages))
+        return real(path, pages, *a, **k)
+    monkeypatch.setattr(workpool, "color_scan_pages", spy)
+    src = _pdf(tmp_path / "f.pdf", 12, lambda i: i == 0)
+    w = MainWindow()
+    try:
+        w.openFile(src, False)
+        assert _wait_known(w, qapp, 0)
+        calls.clear()
+        for i in range(1, 9):
+            w.viewer.currentPageIndex = i
+            _settle(qapp, 0.03)
+        assert _wait_known(w, qapp, 8)
+        _settle(qapp, 0.6)
+        assert sorted(p for c in calls for p in c) == [8]
     finally:
         w.close()
         qapp.processEvents()

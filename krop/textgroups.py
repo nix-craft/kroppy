@@ -364,10 +364,11 @@ def text_on_file_changed(win):
         viewer._text_redact_ops = []
         viewer._text_redacted = {}
     clear_selection(win, "file changed")
-    # No color scan on open. Only the current page is checked, and only while
-    # the Advanced tab is showing; the whole file is scanned by Scan colors.
+    # No whole-file color scan on open. The page shown in the viewer is
+    # checked shortly after it is drawn; the whole file is scanned by
+    # Scan colors or Analyze all.
     reset_toblack_state(win, inspect=False)
-    follow_color_page(win)
+    schedule_shown_page_check(win)
 
 
 def run_find(win):
@@ -510,6 +511,11 @@ def _keep_white(win):
 def reset_toblack_state(win, inspect=False):
     """Drop applied flatten state when a new file is opened."""
     cancel_toblack_scan(win, reason="file changed")
+    _cancel_shown_timer(win)
+    win._color_shown_token = getattr(win, "_color_shown_token", 0) + 1
+    win._color_by_analysis = False
+    win._color_analysis_stopped = False
+    win._color_analysis_failed = False
     win._toblack_applied = {}
     win._toblack_inspect = {}
     win._toblack_running = False
@@ -592,6 +598,9 @@ def _show_color_progress(win, done_total):
     box.setVisible(True)
 
 
+WHOLE_KINDS = ("all", "analysis")   # whole-file scans: Scan colors, Analyze all
+
+
 def _scan_kind(win):
     return getattr(win, "_toblack_scan_kind", None)
 
@@ -599,7 +608,7 @@ def _scan_kind(win):
 def _whole_scan_running(win):
     return (getattr(win, "_toblack_scan", None) is not None
             and getattr(win, "_toblack_scan_state", "") == "running"
-            and _scan_kind(win) == "all")
+            and _scan_kind(win) in WHOLE_KINDS)
 
 
 def _known_pages(win):
@@ -653,6 +662,7 @@ def refresh_toblack_inspect(win, pages=None):
             win._toblack_inspect = {}
             todo = None
         kind = "all"
+        win._color_by_analysis = False
     else:
         pages = [int(p) for p in pages if 0 <= int(p) < count]
         for p in pages:
@@ -676,7 +686,7 @@ def _start_color_scan(win, pages, kind):
     focus = _current_page(win)
     patches = list(getattr(viewer, "_toblack_patches", None) or [])
     # A single page is quickest on this job's own thread.
-    workers = 1 if kind == "page" else None
+    workers = 1 if kind in ("page", "shown") else None
     scan = ColorScan(gen, win.fileName, count, keep_white=keep, focus=focus,
                      pages=pages, patches=patches, workers=workers)
     scan.chunk_done.connect(lambda g, res: _on_color_chunk(win, g, res))
@@ -692,6 +702,235 @@ def _start_color_scan(win, pages, kind):
     sync_toblack_actions(win)
     scan.start()
     return scan
+
+
+# ---- Shown page: check colors shortly after the page is drawn -------------
+
+SHOWN_DELAY_MS = 300   # debounce fast paging
+
+
+def _cancel_shown_timer(win):
+    t = getattr(win, "_color_shown_timer", None)
+    if t is not None:
+        t.stop()
+
+
+def schedule_shown_page_check(win):
+    """A page was shown in the main viewer: check its colors soon, in the
+    background. Called after the page is drawn; never blocks drawing. Fast
+    paging restarts the timer, so only the page the user stops on is checked.
+    Bulk walks over pages (ReTrim on all pages, skip regions, recovered crops)
+    set viewer._suspend_analysis_follow and are ignored here; trim-all checks
+    its pages explicitly (check_trim_pages)."""
+    try:
+        viewer = getattr(win, "viewer", None)
+        if viewer is not None and getattr(viewer, "_suspend_analysis_follow", False):
+            return None
+        win._color_shown_token = getattr(win, "_color_shown_token", 0) + 1
+        timer = getattr(win, "_color_shown_timer", None)
+        if timer is None:
+            timer = QTimer(win)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: _shown_page_timer(win))
+            win._color_shown_timer = timer
+        timer.start(SHOWN_DELAY_MS)
+    except Exception:
+        return None
+
+
+def _shown_page_timer(win):
+    token = getattr(win, "_color_shown_token", 0)
+    try:
+        check_shown_page(win, token)
+    except Exception:
+        pass
+
+
+def _scan_running(win):
+    scan = getattr(win, "_toblack_scan", None)
+    return scan if scan is not None and getattr(win, "_toblack_scan_state", "") == "running" else None
+
+
+def check_shown_page(win, token=None):
+    """Check the page now shown, unless it is known or another scan covers it."""
+    if token is not None and token != getattr(win, "_color_shown_token", 0):
+        return None                      # a newer page was shown
+    viewer = getattr(win, "viewer", None)
+    if viewer is None or not _has_file(win) or viewer.isEmpty():
+        return None
+    if getattr(viewer, "_suspend_analysis_follow", False):
+        return None
+    if getattr(win, "_toblack_running", False):
+        return None
+    idx = _current_page(win)
+    if idx in _known_pages(win):
+        return None
+    scan = _scan_running(win)
+    if scan is not None:
+        if _scan_kind(win) in WHOLE_KINDS:
+            return None                  # the whole-file scan covers it
+        if idx in (getattr(scan, "_pages", None) or []):
+            return None
+        if _scan_kind(win) == "page":
+            return None                  # the Advanced tab asked for a page; let it finish
+    # Replace a shown-page check of a page that is no longer shown.
+    cancel_toblack_scan(win, reason="restarted")
+    win._toblack_gen = getattr(win, "_toblack_gen", 0) + 1
+    return _start_color_scan(win, [idx], "shown")
+
+
+# ---- Analyze all: color checks are part of the analysis run ---------------
+
+def _analysis_panel(win):
+    return getattr(win, "analysisPanel", None)
+
+
+def _notify_analysis(win):
+    panel = _analysis_panel(win)
+    fn = getattr(panel, "color_scan_changed", None)
+    if fn is not None:
+        try:
+            fn()
+        except Exception:
+            pass
+
+
+def analysis_colors_pending(win):
+    """True while an Analyze all run still waits for color checks."""
+    if not _has_file(win) or _all_pages_known(win):
+        return False
+    if getattr(win, "_color_analysis_failed", False):
+        return False
+    return True
+
+
+def analysis_color_start(win):
+    """Analyze all started or resumed: check colors of every page not checked yet.
+
+    Results are shared with the Flatten to black controls (_toblack_inspect).
+    The color scan reads the file the preview shows (win.fileName, the
+    recovered full-page copy when crops were recovered) plus recorded flatten
+    patches, not the analysis source.
+    """
+    try:
+        if not _has_file(win):
+            return None
+        win._color_analysis_stopped = False
+        if _all_pages_known(win):
+            return None
+        scan = _scan_running(win)
+        if scan is not None and _scan_kind(win) in WHOLE_KINDS:
+            win._color_by_analysis = True
+            return scan
+        refresh_toblack_inspect(win)          # resumes: only unknown pages
+        if _scan_running(win) is not None:
+            win._toblack_scan_kind = "analysis"
+            win._color_by_analysis = True
+            _show_color_progress(win, None)   # Analyze all shows the progress
+            sync_toblack_actions(win)
+        return getattr(win, "_toblack_scan", None)
+    except Exception:
+        return None
+
+
+def analysis_color_stop(win):
+    """Analyze all was stopped: stop its color checks too, keeping results."""
+    try:
+        if getattr(win, "_color_by_analysis", False) and _scan_running(win) is not None \
+                and _scan_kind(win) == "analysis":
+            stop_color_scan(win)
+        win._color_by_analysis = False
+        win._color_analysis_stopped = True
+        sync_toblack_actions(win)
+    except Exception:
+        pass
+
+
+def analysis_color_ensure(win):
+    """Analysis pages are done: make sure the color checks run (unless stopped)."""
+    if not analysis_colors_pending(win) or getattr(win, "_color_analysis_stopped", False):
+        return None
+    if _scan_running(win) is not None and _scan_kind(win) in WHOLE_KINDS:
+        return None
+    return analysis_color_start(win)
+
+
+# ---- Trim on all pages: check every page the trim visits -------------------
+
+def trim_colors_begin(win):
+    win._trim_color_pages = set()
+    win._trim_color_depth = getattr(win, "_trim_color_depth", 0) + 1
+
+
+def trim_colors_note(win, pages):
+    s = getattr(win, "_trim_color_pages", None)
+    if isinstance(s, set):
+        try:
+            s.update(int(p) for p in pages)
+        except Exception:
+            pass
+
+
+def trim_colors_end(win):
+    """Trim finished (or was cancelled): check every visited page not known yet,
+    and wait for it, so the results are in when the trim is reported finished.
+    Results already known are reused; results done are kept."""
+    depth = getattr(win, "_trim_color_depth", 0) - 1
+    win._trim_color_depth = max(0, depth)
+    if depth > 0:
+        return
+    pages = getattr(win, "_trim_color_pages", None)
+    win._trim_color_pages = None
+    if not pages or not _has_file(win):
+        return
+    check_trim_pages(win, sorted(pages))
+
+
+def check_trim_pages(win, pages):
+    n = _page_count(win)
+    todo = [p for p in pages if 0 <= p < n and p not in _known_pages(win)]
+    if not todo:
+        return
+    t0 = time.perf_counter()
+    scan = _scan_running(win)
+    if scan is not None and _scan_kind(win) in WHOLE_KINDS:
+        # A whole-file scan is running: let it do these pages, wait for them.
+        app = QApplication.instance()
+        while todo and _scan_running(win) is scan:
+            if app is not None:
+                app.processEvents()
+            scan.wait(0.02)
+            todo = [p for p in todo if p not in _known_pages(win)]
+        if not todo:
+            log("TOBLACK", "trim pages checked by running scan time=%.0fms" % (
+                (time.perf_counter() - t0) * 1000.0))
+            return
+    try:
+        from krop.workpool import color_scan_pages
+        viewer = win.viewer
+        patches = list(getattr(viewer, "_toblack_patches", None) or [])
+        keep = _keep_white(win)
+        res = {}
+        for k in range(0, len(todo), 8):
+            res.update(color_scan_pages(win.fileName, todo[k:k + 8], keep_white=keep,
+                                        patches=patches))
+    except Exception:
+        import traceback
+        log("TOBLACK", "trim color check failed: %s" % traceback.format_exc().rstrip().splitlines()[-1])
+        return
+    info = getattr(win, "_toblack_inspect", None)
+    if not isinstance(info, dict):
+        info = win._toblack_inspect = {}
+    skip = getattr(win, "_toblack_override", None) or set()
+    for idx, v in res.items():
+        if int(idx) not in skip and int(idx) not in info:
+            info[int(idx)] = int(v or 0)
+    if _all_pages_known(win) and _scan_running(win) is None:
+        win._toblack_scan_state = "done"
+    log("TOBLACK", "trim color check pages=%d known=%d of %d time=%.0fms" % (
+        len(todo), len(_known_pages(win)), n, (time.perf_counter() - t0) * 1000.0))
+    sync_toblack_actions(win)
+    _notify_analysis(win)
 
 
 def _whole_progress(win):
@@ -734,7 +973,7 @@ def follow_color_page(win):
             return None
         scan = getattr(win, "_toblack_scan", None)
         if scan is not None and getattr(win, "_toblack_scan_state", "") == "running":
-            if _scan_kind(win) == "all":
+            if _scan_kind(win) in WHOLE_KINDS:
                 return None
             if idx in (getattr(scan, "_pages", None) or []):
                 return None
@@ -780,6 +1019,8 @@ def _on_color_chunk(win, gen, res):
     if _scan_kind(win) == "all":
         _show_color_progress(win, _whole_progress(win))
     sync_toblack_actions(win)
+    if _scan_kind(win) == "analysis":
+        _notify_analysis(win)
 
 
 def _on_color_progress(win, gen, done, total):
@@ -799,9 +1040,11 @@ def _on_color_finished(win, gen, cancelled, error):
     ms = (time.perf_counter() - scan.t0) * 1000.0 if scan is not None and scan.t0 else 0.0
     if error:
         win._toblack_scan_state = "failed"
+        if kind in WHOLE_KINDS:
+            win._color_analysis_failed = True
         log("TOBLACK", "inspect failed: %s" % str(error).rstrip().splitlines()[-1])
     elif cancelled:
-        win._toblack_scan_state = "cancelled" if kind == "all" else "idle"
+        win._toblack_scan_state = "cancelled" if kind in WHOLE_KINDS else "idle"
     elif _all_pages_known(win):
         win._toblack_scan_state = "done"
         info = getattr(win, "_toblack_inspect", None) or {}
@@ -812,9 +1055,12 @@ def _on_color_finished(win, gen, cancelled, error):
         win._toblack_scan_state = "idle"
         log("TOBLACK", "inspect page done kind=%s known=%d of %d time=%.0fms" % (
             kind, len(_known_pages(win)), _page_count(win), ms))
+    if kind in WHOLE_KINDS:
+        win._color_by_analysis = False
     win._toblack_scan_kind = None
     sync_toblack_actions(win)
-    if not error:
+    _notify_analysis(win)
+    if not error and kind != "shown":
         follow_color_page(win)
 
 
@@ -985,8 +1231,21 @@ def _on_toblack_keep_white_changed(win):
     win._toblack_override = set()
     win._toblack_scan_state = "idle"
     win._toblack_scan_kind = None
+    win._color_analysis_failed = False
     sync_toblack_actions(win)
+    # Keep white changed after Analyze all finished: the run is no longer
+    # complete until the colors are checked again. Scan colors (and Analyze
+    # all, re-enabled for this) can recheck every page.
+    panel = _analysis_panel(win)
+    if panel is not None and getattr(panel, "_manual_done", False):
+        panel._manual_done = False
+        panel._manual_button_text = None
+        if getattr(panel, "_manual_started", False):
+            panel._update_manual_button(force=True)
     follow_color_page(win)
+    schedule_shown_page_check(win)
+    if panel is not None and getattr(panel, "_manual_running", False):
+        analysis_color_start(win)
 
 
 def format_toblack_results(scope, by_page, totals, skipped, wall_ms):

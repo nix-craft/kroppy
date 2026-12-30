@@ -1815,9 +1815,10 @@ class MainWindow(QMainWindow):
 
     def _on_viewer_page_changed(self):
         try:
-            from krop.textgroups import sync_toblack_actions, follow_color_page
+            from krop.textgroups import sync_toblack_actions, schedule_shown_page_check
             sync_toblack_actions(self)
-            follow_color_page(self)
+            # Any tab: check the shown page's colors soon, in the background.
+            schedule_shown_page_check(self)
         except Exception:
             pass
 
@@ -1986,6 +1987,8 @@ class MainWindow(QMainWindow):
 
     def slotTrimMarginsAll(self):
         # trim margins of all selections on the current page
+        from krop.textgroups import trim_colors_begin, trim_colors_end
+        trim_colors_begin(self)
         try:
             noSelections = True
             for sel in self.selections.items:
@@ -1998,6 +2001,7 @@ class MainWindow(QMainWindow):
                 self.trimMarginsSelection(sel)
         finally:
             self._finish_trim_request()
+            trim_colors_end(self)
         self.pdfScene.update()
 
     def updateTrimEveryPageAction(self):
@@ -2026,6 +2030,8 @@ class MainWindow(QMainWindow):
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(500)
         self.viewer._suspend_analysis_follow = True
+        from krop.textgroups import trim_colors_begin, trim_colors_end, trim_colors_note
+        trim_colors_begin(self)
         try:
             for idx in range(n):
                 progress.setValue(idx)
@@ -2033,6 +2039,7 @@ class MainWindow(QMainWindow):
                 if progress.wasCanceled():
                     break
                 self.viewer.currentPageIndex = idx
+                trim_colors_note(self, [idx])
                 sels = [s for s in self.selections.items if s.selectionVisibleOnPage(idx)]
                 if not sels:
                     sels = [self.selections.addSelection()]
@@ -2041,6 +2048,7 @@ class MainWindow(QMainWindow):
             progress.setValue(n)
         finally:
             self.viewer._suspend_analysis_follow = False
+            trim_colors_end(self)
             self._finish_trim_request()
             self.ui.checkTrimUseAllPages.setChecked(useAll)
             self.viewer.currentPageIndex = orig
@@ -2120,6 +2128,8 @@ class MainWindow(QMainWindow):
         orig = self.viewer.currentPageIndex
         undo["mode"] = (sels.selectionMode, sels.selectionExceptions)
         shared = [(s, [i for i in range(n) if s.selectionVisibleOnPage(i)]) for s in sels.items]
+        _susp = getattr(self.viewer, "_suspend_analysis_follow", False)
+        self.viewer._suspend_analysis_follow = True
         sels.selectionExceptions = []
         self.ui.radioSelIndividual.setChecked(True)
         sels.selectionMode = ViewerSelections.individual
@@ -2136,6 +2146,7 @@ class MainWindow(QMainWindow):
                 self._setSelFrac(c, f)
                 c._trim_memory = self._copy_trim_memory(s._trim_memory, page=i)
                 undo["created"].append(c)
+        self.viewer._suspend_analysis_follow = _susp
         self.viewer.currentPageIndex = orig
         sels.updateSelectionVisibility()
         log("SKIP", "split shared selections into individual per-page selections (%d created)" % len(undo["created"]))
@@ -2179,6 +2190,9 @@ class MainWindow(QMainWindow):
         moved = 0
         mingap = self.spinMinGap.value() if getattr(self, 'spinMinGap', None) is not None else 1
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        _susp = getattr(self.viewer, "_suspend_analysis_follow", False) if multi else None
+        if multi:
+            self.viewer._suspend_analysis_follow = True
         try:
             for k, idx in enumerate(pages):
                 if progress is not None:
@@ -2237,6 +2251,8 @@ class MainWindow(QMainWindow):
                 progress.setValue(len(pages))
         finally:
             QApplication.restoreOverrideCursor()
+            if multi:
+                self.viewer._suspend_analysis_follow = _susp
             self.viewer.currentPageIndex = cur
             self.selections.updateSelectionVisibility()
             if sel.scene() is not None:
@@ -2356,10 +2372,13 @@ class MainWindow(QMainWindow):
         if self.selections.currentSelection is None:
             self.selections.addSelection()
         if self.selections.currentSelection is not None:
+            from krop.textgroups import trim_colors_begin, trim_colors_end
+            trim_colors_begin(self)
             try:
                 self.trimMarginsSelection(self.selections.currentSelection)
             finally:
                 self._finish_trim_request()
+                trim_colors_end(self)
             self.pdfScene.update()
 
     def _trim_search_area(self, sel, full):
@@ -2391,6 +2410,11 @@ class MainWindow(QMainWindow):
         pages = [self.viewer.currentPageIndex]
         if self.ui.checkTrimUseAllPages.isChecked():
             pages = [i for i in range(self.viewer.numPages()) if sel.selectionVisibleOnPage(i)]
+        try:
+            from krop.textgroups import trim_colors_note
+            trim_colors_note(self, pages)
+        except Exception:
+            pass
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
@@ -2787,8 +2811,10 @@ class MainWindow(QMainWindow):
                 spinner.stop()
         self.cancelAnalysis(wait=True)
         try:
-            from krop.textgroups import cancel_toblack_scan
+            from krop.textgroups import cancel_toblack_scan, _cancel_shown_timer
             cancel_toblack_scan(self, reason="window closed")
+            _cancel_shown_timer(self)
+            self._color_shown_token = getattr(self, "_color_shown_token", 0) + 1
         except Exception:
             pass
         self.writeSettings()
