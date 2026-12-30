@@ -105,6 +105,35 @@ def _log_job(event, job, elapsed=None, error=None, result=None, note=None, worke
 _ACTIVITY_ORDER = ("scanning", "measuring", "first pass", "preview")
 
 
+def _log_skipped_heavy(rec, panel=None):
+    """One ANALYZE line per image whose deferred heavy options were not queued."""
+    try:
+        from krop.activitylog import log
+    except Exception:
+        return
+    seen = getattr(panel, "_skipped_heavy_logged", None)
+    if seen is None:
+        seen = set()
+        if panel is not None:
+            panel._skipped_heavy_logged = seen
+    if getattr(panel, "_skipped_heavy_gen", None) != getattr(panel, "_ladder_gen", None):
+        seen.clear()
+        if panel is not None:
+            panel._skipped_heavy_gen = getattr(panel, "_ladder_gen", None)
+    for im in (rec or {}).get("images") or []:
+        info = im.get("skipped_heavy")
+        if not info or im.get("xref") in seen:
+            continue
+        seen.add(im.get("xref"))
+        try:
+            log("ANALYZE", "p%s xref %s skipped %d heavy options (%s): %s passed the error limit and won (%s bytes)" % (
+                im.get("page") or (rec or {}).get("page") or "?", im.get("xref"),
+                len(info.get("targets") or []), ", ".join(info.get("targets") or []),
+                info.get("winner"), info.get("winner_bytes")))
+        except Exception:
+            pass
+
+
 def _job_activity(job):
     """Short word for what a worker is doing with this job."""
     kind = (job or {}).get("kind")
@@ -1653,6 +1682,8 @@ class AnalysisPanel(QDockWidget):
             index = payload.get("page")
             if rec:
                 mode = "cheap" if payload.get("cheap") else "full"
+                if mode == "full":
+                    _log_skipped_heavy(rec, self)
                 already = (self._pages or {}).get(int(index) + 1) if hasattr(self, "_pages") else None
                 if mode == "cheap" and (
                         (already and already.get("scan") == "full")

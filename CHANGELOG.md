@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-30
 
+- **Feature:** Analysis is faster. When the full page scan finds that 1-bit (1bpp or JBIG2) passes the error limit and is the smallest option, the heavier options (JPEG, grayscale JPEG, indexed color and RGB) are no longer measured for that image. They stay listed without values, and picking one, or choosing it as the target for all images, still measures it. The log gets one line per such image saying which options were skipped and why. The check for a near black-and-white image now runs once per image instead of once per option, and an unused color-statistics step was removed from the page scan. The chosen targets are unchanged.
+
 - **Feature:** The control socket has read-only memory commands. `memory` reports the process RSS, peak RSS and swap, the memory of worker child processes, and the entry count, bytes held and budget of each image cache. `inspect [path] [limit]` browses the object tree from the main window and the module-level caches, listing children with their type, length and estimated deep size, largest first; paths step by attribute name or [key]. It never evaluates code or properties, handles cycles, counts shared numpy buffers once, and stops after a time limit so the window cannot hang. `help` lists the available commands.
 
 - **Fix:** Packaged builds made from a shallow clone (as in CI, which checks out only the latest commit) now fetch the full history first, so the bundled changelog can list every commit made after CHANGELOG.md was last updated. If the fetch fails or takes too long, the build continues as before.

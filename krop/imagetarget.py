@@ -72,6 +72,54 @@ def is_near_binary(sample, tol=NEAR_BINARY_TOL, frac=NEAR_BINARY_FRAC):
     return float(np.mean((y <= tol) | (y >= 255 - tol))) >= frac
 
 
+class NearBinaryMemo:
+    """is_near_binary for one image, computed at most once per distinct array.
+
+    Holds only the arrays it was asked about (by reference, while the caller
+    holds them) and a bool for each, so nothing outlives the image's analysis.
+    The full-size samples and the strided view used for estimates are kept
+    apart, so every candidate gets exactly the answer it got before.
+    """
+    def __init__(self):
+        self._seen = []
+
+    def __call__(self, sample):
+        for arr, value in self._seen:
+            if arr is sample:
+                return value
+        value = is_near_binary(sample)
+        self._seen.append((sample, value))
+        return value
+
+
+_NEAR_BINARY = None
+_NEAR_LOCK = threading.Lock()
+_NEAR_LIMIT = 64
+
+
+def near_binary_cached(path, xref, arr):
+    """is_near_binary of a decoded xref, remembered per (file, xref).
+
+    Only the bool is kept (a few dozen entries), never the pixels.
+    """
+    import os
+    from collections import OrderedDict
+    global _NEAR_BINARY
+    key = (os.path.abspath(path), int(xref))
+    with _NEAR_LOCK:
+        if _NEAR_BINARY is None:
+            _NEAR_BINARY = OrderedDict()
+        if key in _NEAR_BINARY:
+            _NEAR_BINARY.move_to_end(key)
+            return _NEAR_BINARY[key]
+    value = is_near_binary(arr)
+    with _NEAR_LOCK:
+        _NEAR_BINARY[key] = value
+        while len(_NEAR_BINARY) > _NEAR_LIMIT:
+            _NEAR_BINARY.popitem(last=False)
+    return value
+
+
 def candidate_is_over(target_id, mae, p995, threshold, sample=None, near_binary=None):
     """Whether a candidate exceeds the documented error limits.
 
@@ -670,7 +718,7 @@ def _desky_target(tid):
     return uses_desky(tid)
 
 
-def _eval_desky(viewed, tid, threshold, stored, neutral_tol=0, raw_jpeg=None):
+def _eval_desky(viewed, tid, threshold, stored, neutral_tol=0, raw_jpeg=None, near_of=None):
     """Size and error from the desky-scan-tools encoders, gated as documented."""
     from krop.pdfimage import encode_stream
     blob = encode_stream(viewed, tid, max_err=threshold, raw_jpeg=raw_jpeg, neutral_tol=neutral_tol)
@@ -683,7 +731,7 @@ def _eval_desky(viewed, tid, threshold, stored, neutral_tol=0, raw_jpeg=None):
     mx = blob.get("max_err")
     mae = blob.get("mean_err")
     p995 = blob.get("p995", mx)
-    near = is_near_binary(viewed)
+    near = (near_of or is_near_binary)(viewed)
     # The encoder may still flag over on max error; Analysis uses the
     # documented MAE + p99.5 rule (MAE only for 1bpp of a near-binary
     # scan). Max is recorded, not used as a hard gate.
@@ -695,14 +743,15 @@ def _eval_desky(viewed, tid, threshold, stored, neutral_tol=0, raw_jpeg=None):
     return entry
 
 
-def _eval_target(viewed, target_id, filt, full_pixels, stored, threshold, max_ok):
+def _eval_target(viewed, target_id, filt, full_pixels, stored, threshold, max_ok, near_of=None):
     """Error, estimated size, and codec for one ladder step. None if unavailable."""
     import numpy as np
     tid = str(target_id)
     sample_pixels = max(1, int(viewed.shape[0]) * int(viewed.shape[1]))
     scale = float(full_pixels) / float(sample_pixels) if full_pixels > sample_pixels else 1.0
     if _desky_target(tid):
-        return _eval_desky(viewed, tid, threshold, stored, neutral_tol=2 if (filt or "") == "DCT" else 0)
+        return _eval_desky(viewed, tid, threshold, stored, neutral_tol=2 if (filt or "") == "DCT" else 0,
+                           near_of=near_of)
     if tid.startswith("jpeg-"):
         quality = int(tid.rsplit("-", 1)[-1])
         src = _as_gray(viewed) if tid.startswith("gray-jpeg-") else _rgb(viewed)
@@ -743,7 +792,7 @@ def _eval_target(viewed, target_id, filt, full_pixels, stored, threshold, max_ok
     else:
         return None
     mae, p995, mx = _error_against(viewed, recon)
-    near = is_near_binary(viewed)
+    near = (near_of or is_near_binary)(viewed)
     over = candidate_is_over(tid, mae, p995, threshold, near_binary=near)
     entry = _entry(tid, mae, p995, mx, over, est, codec, stored)
     entry["gate"] = "mae" if (tid in BILEVEL_TARGETS and near) else "p995"
@@ -862,6 +911,7 @@ def recommend(sample, kind, bpc, filt, threshold, width, height, stored_bytes, d
         return _finish(keep, candidates, stored, filt or "keep", 1 if kind == "bilevel" else None)
     viewed, _step = _sample(sample)
     full_pixels = max(1, int(width or sample.shape[1]) * int(height or sample.shape[0]))
+    near_of = NearBinaryMemo()
     candidates = []
     for tid in ladder_ids(kind, bpc, filt):
         if tid == "keep":
@@ -872,13 +922,31 @@ def recommend(sample, kind, bpc, filt, threshold, width, height, stored_bytes, d
             candidates.append(pending)
             continue
         src = sample if _desky_target(tid) else viewed
-        entry = _eval_target(src, tid, filt, full_pixels, stored, threshold, max_ok)
+        entry = _eval_target(src, tid, filt, full_pixels, stored, threshold, max_ok, near_of=near_of)
         if entry is not None:
             candidates.append(entry)
     keep = _entry("keep", 0, 0, 0, False, stored, filt or "keep", stored)
     candidates.append(keep)
     chosen = choose_smallest(candidates, stored) or keep
-    return _finish(chosen, candidates, stored, filt, _bpp_of(chosen["id"]))
+    out = _finish(chosen, candidates, stored, filt, _bpp_of(chosen["id"]))
+    if defer_heavy and chosen.get("id") in BILEVEL_TARGETS and not chosen.get("over"):
+        # 1-bit already passes and is the smallest measured option; the
+        # deferred JPEG, palette and RGB options are not queued. They stay
+        # listed as unmeasured, and picking one measures just that one.
+        skipped = []
+        for cand in candidates:
+            if cand.get("pending") and _is_heavy(cand.get("id")):
+                cand["pending"] = False
+                cand["unmeasured"] = True
+                cand["skipped"] = True
+                skipped.append(cand.get("id"))
+        if skipped:
+            out["skipped_heavy"] = {
+                "winner": chosen.get("id"),
+                "winner_bytes": chosen.get("est_bytes"),
+                "targets": skipped,
+            }
+    return out
 
 
 def fill_pending_file(path, xref, candidates, stored, filt, threshold, width, height):
@@ -905,13 +973,15 @@ def fill_pending_file(path, xref, candidates, stored, filt, threshold, width, he
     viewed, _step = _sample(arr)
     full_pixels = max(1, int(width or arr.shape[1]) * int(height or arr.shape[0]))
     limit, max_ok = _limit(threshold if threshold is not None else DEFAULT_ERROR_MAE)
+    near_of = NearBinaryMemo()
     filled = []
     for cand in candidates:
         if not cand.get("pending"):
             filled.append(dict(cand))
             continue
         src = arr if _desky_target(cand.get("id")) else viewed
-        measured = _eval_target(src, cand.get("id"), filt or "", full_pixels, int(stored or 0), limit, max_ok)
+        measured = _eval_target(src, cand.get("id"), filt or "", full_pixels, int(stored or 0), limit, max_ok,
+                                near_of=near_of)
         if measured is None:
             skipped = dict(cand)
             skipped["pending"] = False
@@ -1009,7 +1079,7 @@ def _encode_timed(path, xref, target_id, stored, filt):
     mae = encoded.get("mean_err", 0.0)
     mx = encoded.get("max_err", 0)
     p995 = encoded.get("p995", mx)
-    near = is_near_binary(arr)
+    near = near_binary_cached(path, xref, arr)
     over = candidate_is_over(target_id, mae, p995, threshold, near_binary=near)
     entry = _entry(
         target_id, mae, p995, mx, over, len(encoded["data"]),
@@ -1116,6 +1186,9 @@ def clear_source_caches():
     with _SOURCE_LOCK:
         _PIXELS.clear()
         _STREAMS.clear()
+    with _NEAR_LOCK:
+        if _NEAR_BINARY is not None:
+            _NEAR_BINARY.clear()
 
 
 def _load_xref_array(path, xref):
