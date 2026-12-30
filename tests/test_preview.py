@@ -318,8 +318,9 @@ def test_cached_preview_is_reused_on_page_change_and_crop(window, tmp_path, qapp
     w.openFile(_gray_pdf(tmp_path, 2), False)
     w.actionAnalysis.setChecked(True)
     panel = w.analysisPanel
+    panel.analyzeAllButton.click()  # analysis starts only from Analyze all
     assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 2
-                 and all(p.get("scan") == "cheap" for p in panel._pages.values()))
+                 and all(p.get("scan") in ("cheap", "full") for p in panel._pages.values()))
     child = panel.tree.topLevelItem(0).child(0)
     combo = panel.target_combo(child)
     pick = "gray-4" if combo.findData("gray-4") >= 0 else [
@@ -329,8 +330,15 @@ def test_cached_preview_is_reused_on_page_change_and_crop(window, tmp_path, qapp
     assert _wait(qapp, lambda: next(c for c in im["candidates"] if c["id"] == pick).get("est_bytes") is not None)
     # Let the first preview land, if it is going to.
     _wait(qapp, lambda: bool(encodes) and w.viewer.hasPreview(im["xref"], pick, 0), 8)
+    # Analyze all keeps measuring in the background; wait until it is done
+    # before counting, so later encodes are not mistaken for cache misses.
+    _wait(qapp, lambda: panel._manual_done, 30)
+    _wait(qapp, lambda: False, 0.5)
     qapp.processEvents()
-    n_enc, n_ren = len(encodes), len(renders)
+    # Count only this image: visiting page 2 may preview page 2's own target,
+    # which Analyze all has now chosen.
+    mine = lambda items: [e for e in items if len(e[0]) > 1 and e[0][1] == im["xref"]]
+    n_enc, n_ren = len(mine(encodes)), len(mine(renders))
     assert n_enc >= 1
     # Next Page, then back, then another preview refresh (as after a crop).
     w.viewer.currentPageIndex = 1
@@ -345,8 +353,8 @@ def test_cached_preview_is_reused_on_page_change_and_crop(window, tmp_path, qapp
     qapp.processEvents()
     time.sleep(0.15)
     qapp.processEvents()
-    assert len(encodes) == n_enc
-    assert len(renders) == n_ren
+    assert len(mine(encodes)) == n_enc
+    assert len(mine(renders)) == n_ren
 
 
 def test_stale_token_same_pick_is_installed_not_called_newer_pick():

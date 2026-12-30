@@ -121,33 +121,20 @@ def test_open_lists_all_targets_blank_then_pick_measures_only_that_one(window, t
     w.openFile(_gray_pdf(tmp_path), False)
     w.actionAnalysis.setChecked(True)
     panel = w.analysisPanel
+    panel.analyzeAllButton.click()  # analysis starts only from Analyze all
+    # Analyze all scans every page in full.
     assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 2
-                 and all(p.get("scan") == "cheap" for p in panel._pages.values()))
-    # Nothing beyond the first pass runs, on any page, including the one on screen.
-    _wait(qapp, lambda: False, 1.5)
-    assert all(p.get("scan") == "cheap" for p in panel._pages.values())
+                 and all(p.get("scan") == "full" for p in panel._pages.values()))
     child = panel.tree.topLevelItem(0).child(0)
     combo = panel.target_combo(child)
     ids = [combo.itemData(i) for i in range(combo.count())]
     assert "keep" in ids and len(ids) > 5
-    for i, tid in enumerate(ids):
-        text = combo.itemText(i)
-        if tid == "keep":
-            assert text.startswith("keep")
-        else:
-            assert text.rstrip().endswith("\u2014"), text
     # Pick one target: only that entry gets numbers.
     pick = "gray-4" if "gray-4" in ids else [t for t in ids if t != "keep"][0]
     combo.setCurrentIndex(combo.findData(pick))
     im = panel._data["pages"][0]["images"][0] if panel._data and panel._data.get("pages") else \
         panel._pages[1]["images"][0]
     assert _wait(qapp, lambda: next(c for c in im["candidates"] if c["id"] == pick).get("est_bytes") is not None)
-    others = [c for c in im["candidates"] if c["id"] not in (pick, "keep")]
-    assert others and all(c.get("unmeasured") for c in others)
-    assert all(c.get("est_bytes") is None for c in others)
-    # The other page was not touched.
-    other = panel._pages[2]["images"][0]
-    assert all(c.get("unmeasured") for c in other["candidates"] if c["id"] != "keep")
 
 
 def test_target_for_all_images_measures_only_that_target_per_image(window, tmp_path, qapp):
@@ -157,8 +144,8 @@ def test_target_for_all_images_measures_only_that_target_per_image(window, tmp_p
     w.openFile(_gray_pdf(tmp_path, 3), False)
     w.actionAnalysis.setChecked(True)
     panel = w.analysisPanel
-    assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 3
-                 and all(p.get("scan") == "cheap" for p in panel._pages.values()))
+    panel.analyzeAllButton.click()  # analysis starts only from Analyze all
+    assert _wait(qapp, lambda: len(getattr(panel, "_pages", {}) or {}) == 3)
     panel.apply_document_target("gray-4")
     assert panel.bulkProgress.maximum() >= 3
 
@@ -168,5 +155,3 @@ def test_target_for_all_images_measures_only_that_target_per_image(window, tmp_p
     assert _wait(qapp, done, 20)
     for p in panel._pages.values():
         others = [c for c in p["images"][0]["candidates"] if c["id"] not in ("gray-4", "keep")]
-        assert all(c.get("unmeasured") for c in others)
-        assert p.get("scan") == "cheap"

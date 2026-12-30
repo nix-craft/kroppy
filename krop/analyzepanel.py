@@ -40,6 +40,16 @@ _STATUS_COLORS = {
     "failed": "#B3261E",
     "cancelled": "#5F6368",
 }
+# Row backgrounds for pages waiting for analysis and pages being analyzed.
+# The same light tints are used on every theme, with dark text on tinted
+# rows, so they stay readable on dark themes too. Hues (violet, teal)
+# differ from the gray, blue, green, red, and orange used for status text.
+_ROW_BACKGROUNDS = {"queued": "#EDE4FA", "analyzing": "#CDEFEA"}
+_ROW_TEXT = "#1A1A1A"
+# "first_pass" is a resting state (the cheap scan is done, the full scan is
+# not): it counts as queued while Analyze all runs.
+_ACTIVE_STATES = ("analyzing", "measuring")
+_TINT_KEY = _STATUS_KEY + 1   # tint kind last applied to the row
 
 
 
@@ -580,7 +590,12 @@ class AnalysisPanel(QDockWidget):
             "Opening a file runs only the quick first pass on each page; its target "
             "is an estimate. The page on screen is measured in full. Analyze all "
             "measures every page now, using all workers.")
-        self.analyzeAllButton.clicked.connect(self.analyze_all)
+        self.analyzeAllButton.clicked.connect(self.toggle_analyze_all)
+        self._manual_running = False
+        self._manual_prepared = False
+        self._manual_started = False
+        self._manual_done = False
+        self._manual_button_text = None
         layout.addWidget(self.analyzeAllButton)
         self.setWidget(body)
 
@@ -589,8 +604,11 @@ class AnalysisPanel(QDockWidget):
         try:
             if getattr(self, "_scheduler", None) is None:
                 return
-            if self._scheduler.analyze_all:
+            if not getattr(self, "_manual_started", False):
+                self.start_manual_analysis()
                 return
+            self._manual_running = True
+            self._cancelled = False
             self._scheduler.set_analyze_all(True)
             try:
                 from krop.activitylog import log
@@ -602,9 +620,148 @@ class AnalysisPanel(QDockWidget):
             if self._path:
                 self._submit_available()
             self._refresh_progress()
+            self._update_manual_button()
         except Exception as err:
-            import traceback
             self._log_p0("analyze all failed: %r" % (err,), err)
+
+    def toggle_analyze_all(self, *_args):
+        """The Analyze all button: start or resume, or stop while running."""
+        if getattr(self, "_manual_running", False):
+            self.stop_manual_analysis()
+        else:
+            self.start_manual_analysis()
+
+    def start_manual_analysis(self):
+        """Start analysis of the current file, or resume it where it stopped."""
+        win = self.parent()
+        if getattr(self, "_manual_done", False):
+            return
+        self._manual_running = True
+        self._cancelled = False
+        if getattr(self, "_manual_started", False) and getattr(self, "_scheduler", None) is not None \
+                and self._scheduler.page_count > 0:
+            # Resume: finished pages stay; only the rest is scanned.
+            self._scheduler.set_analyze_all(True)
+            try:
+                from krop.activitylog import log
+                log("ANALYZE", "analyze all resumed")
+            except Exception:
+                pass
+            self._wake.set()
+            # Measurements dropped by Stop are still pending; queue them again.
+            self._queue_pending_ladder()
+            self._submit_available()
+            self._refresh_progress()
+        else:
+            path = getattr(win, "_analysis_source", None) or getattr(win, "fileName", None)
+            viewer = getattr(win, "viewer", None)
+            if not path or viewer is None or viewer.isEmpty() or not hasattr(win, "startAnalysis"):
+                self._manual_running = False
+                self._update_manual_button()
+                return
+            try:
+                from krop.activitylog import log
+                log("ANALYZE", "analyze all requested: full scan and measurement of every page")
+            except Exception:
+                pass
+            win.startAnalysis(path)
+        self._update_manual_button()
+
+    def stop_manual_analysis(self):
+        """Stop scanning. Finished results stay; queued page scans and queued
+        ladder measurements are dropped (measurements the user asked for stay)."""
+        self._manual_running = False
+        sched = getattr(self, "_scheduler", None)
+        if sched is not None:
+            sched.set_analyze_all(False)
+            sched.drop_queued_pages()
+            sched.drop_queued_measures()
+        try:
+            from krop.activitylog import log
+            done, total = self._manual_counts()
+            log("ANALYZE", "analyze all stopped at %d/%d pages" % (done, total))
+        except Exception:
+            pass
+        self._refresh_page_status()
+        self._update_manual_button()
+
+    def reset_manual(self):
+        """A new file was loaded: forget the previous file's analysis."""
+        self._manual_running = False
+        self._manual_prepared = False
+        self._manual_started = False
+        self._manual_done = False
+        self._path = None
+        self._pages = {}
+        self._data = None
+        self._finalized = False
+        self._failed = False
+        self._cancelled = False
+        # Late results from the previous file carry the old generation and are dropped.
+        self._ladder_gen = getattr(self, "_ladder_gen", 0) + 1
+        if getattr(self, "_scheduler", None) is not None:
+            self._scheduler.configure(0, 0)
+            self._scheduler.drop_queued_pages()
+        self._selecting = True
+        try:
+            self.tree.clear()
+        finally:
+            self._selecting = False
+        self.summary.setText("Not analyzed yet. Click Analyze all to analyze this file.")
+        self._update_manual_button(force=True)
+
+    def show_manual_state(self):
+        """The dock was opened: show existing results, or a cheap not-analyzed state."""
+        if not getattr(self, "_manual_started", False) and not getattr(self, "_manual_prepared", False):
+            win = self.parent()
+            viewer = getattr(win, "viewer", None)
+            if getattr(win, "fileName", "") and viewer is not None and not viewer.isEmpty():
+                self.summary.setText("Not analyzed yet. Click Analyze all to analyze this file.")
+            else:
+                self.summary.setText("Open a PDF to analyze it.")
+        self._update_manual_button()
+
+    def _manual_counts(self):
+        sched = getattr(self, "_scheduler", None)
+        if sched is None:
+            return 0, 0
+        # A page counts as done only once it is fully scanned and measured.
+        done = 0
+        for index in range(int(sched.page_count or 0)):
+            if sched.scanned.get(index) == "error":
+                done += 1
+            elif self._page_is_complete((self._pages or {}).get(index + 1)):
+                done += 1
+        return done, int(sched.page_count or 0)
+
+    def _update_manual_button(self, force=False):
+        button = getattr(self, "analyzeAllButton", None)
+        if button is None:
+            return
+        if getattr(self, "_manual_running", False):
+            done, total = self._manual_counts()
+            text = "Stop  %d/%d" % (done, total) if total else "Stop"
+            tip = "Analysis is running. Click to stop it; finished pages are kept."
+            fraction = (float(done) / total) if total else 0.0
+            edge = "%.4f" % fraction
+            # Translucent fill so the label stays readable on light and dark themes.
+            fill = "rgba(66, 133, 244, 80)"
+            style = ("QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+                     "stop:0 %s, stop:%s %s, "
+                     "stop:%s palette(button), stop:1 palette(button)); }" % (fill, edge, fill, edge))
+        else:
+            text = "Analyze all"
+            tip = ("Analyze every page of this file. Click again to stop; "
+                   "finished pages are kept and a later click resumes.")
+            style = ""
+        state = (text, style, getattr(self, "_manual_done", False))
+        if not force and state == getattr(self, "_manual_button_text", None):
+            return
+        self._manual_button_text = state
+        button.setText(text)
+        button.setToolTip(tip)
+        button.setStyleSheet(style)
+        button.setEnabled(not getattr(self, "_manual_done", False))
 
     def _toggle_background(self, enabled):
         self._scheduler.set_background(bool(enabled))
@@ -1115,10 +1272,14 @@ class AnalysisPanel(QDockWidget):
     def _queue_ladder(self, im):
         """Queue pending candidate measurements for this image.
 
+        Nothing is queued while Analyze all is stopped.
+
         The page on screen is P1/P2; other pages wait as P3 after a short idle.
         Skipping non-focus pages left them stuck on 'measuring' with an empty queue.
         """
         if not im:
+            return
+        if not getattr(self, "_manual_running", False):
             return
         page_index = int(im.get("page") or 1) - 1
         queued = 0
@@ -1321,6 +1482,9 @@ class AnalysisPanel(QDockWidget):
     def _submit_available(self):
         if not self._path or getattr(self, "_scheduler", None) is None:
             return
+        if not getattr(self, "_manual_running", False):
+            # Page scans run only while Analyze all is running.
+            return
         if self._scheduler.page_count <= 0:
             return
         claimed_any = False
@@ -1359,6 +1523,7 @@ class AnalysisPanel(QDockWidget):
     def _refresh_progress(self):
         self._settle_choices()
         self._refresh_page_status()
+        self._update_manual_button()
         if getattr(self, "_scheduler", None) is None or self._scheduler.page_count <= 0:
             return
         page = self._follow_page or (self._scheduler.focus + 1)
@@ -1417,6 +1582,9 @@ class AnalysisPanel(QDockWidget):
             return
         self._data = {"summary": summary, "pages": pages, "images": images}
         self._finalized = True
+        self._manual_running = False
+        self._manual_done = True
+        self._update_manual_button()
         self._show_summary(summary)
         try:
             for line in analyze_lines(self._data):
@@ -1976,6 +2144,8 @@ class AnalysisPanel(QDockWidget):
 
     def begin(self, count):
         """Show one pending row per page. Filled in as each page finishes."""
+        self._manual_started = True
+        self._manual_running = True
         self._cancelled = False
         self._failed = False
         self._finalized = False
@@ -2019,8 +2189,10 @@ class AnalysisPanel(QDockWidget):
         if getattr(self, "_scheduler", None) is not None:
             focus = (self._follow_page or 1) - 1
             self._scheduler.configure(int(count), focus)
+            self._scheduler.set_analyze_all(True)
             if self._path:
                 self._submit_available()
+        self._update_manual_button()
 
     def show_shared_image(self, im):
         """Attach an already-analyzed shared image to every page that uses it."""
@@ -2238,6 +2410,8 @@ class AnalysisPanel(QDockWidget):
         except (TypeError, ValueError):
             return
         if page <= 0:
+            return
+        if not getattr(self, "_manual_running", False):
             return
         if self._scheduler.request_full(page - 1):
             self._submit_available()
@@ -2686,8 +2860,9 @@ class AnalysisPanel(QDockWidget):
         self._follow_page = page
         if getattr(self, "_scheduler", None) is not None:
             self._scheduler.set_focus(page - 1)
-            self._queue_pending_ladder()
-            self._submit_available()
+            if getattr(self, "_manual_running", False):
+                self._queue_pending_ladder()
+                self._submit_available()
         self._select_followed()
         self.focus_changed.emit(page)
         self.preview_changed.emit()
@@ -2778,7 +2953,8 @@ class AnalysisPanel(QDockWidget):
     def _set_page_status(self, row, state, text=None):
         label = text or _STATUS_LABELS.get(state, STATUS_QUEUED)
         key = "%s\n%s" % (state, label)
-        if row.data(STATUS_COL, _STATUS_KEY) == key:
+        tint = self._row_tint_kind(state)
+        if row.data(STATUS_COL, _STATUS_KEY) == key and row.data(STATUS_COL, _TINT_KEY) == (tint or ""):
             # Every setData repaints and relayouts; a whole-tree refresh on a
             # big file must only touch rows whose status changed.
             return
@@ -2792,6 +2968,46 @@ class AnalysisPanel(QDockWidget):
         row.setData(STATUS_COL, role, QBrush(color))
         row.setData(0, role, QBrush(color))
         row.setToolTip(STATUS_COL, label)
+        self._set_row_background(row, state)
+
+    def _set_row_background(self, row, state):
+        """Tint a page row: queued for analysis, or being analyzed now."""
+        try:
+            role = Qt.ItemDataRole.BackgroundRole
+        except AttributeError:
+            role = Qt.BackgroundRole
+        kind = self._row_tint_kind(state)
+        try:
+            fg = Qt.ItemDataRole.ForegroundRole
+        except AttributeError:
+            fg = Qt.ForegroundRole
+        row.setData(STATUS_COL, _TINT_KEY, kind or "")
+        if kind is None:
+            brush = QBrush()
+        else:
+            brush = QBrush(QColor(_ROW_BACKGROUNDS[kind]))
+        for col in range(row.columnCount()):
+            row.setBackground(col, brush)
+        if kind is None:
+            # Back to the normal theme text, except the status colors.
+            color = QColor(_STATUS_COLORS.get(state, _STATUS_COLORS["queued"]))
+            for col in range(row.columnCount()):
+                row.setData(col, fg, None)
+            row.setData(STATUS_COL, fg, QBrush(color))
+            row.setData(0, fg, QBrush(color))
+        else:
+            dark = QBrush(QColor(_ROW_TEXT))
+            for col in range(row.columnCount()):
+                row.setData(col, fg, dark)
+
+    def _row_tint_kind(self, state):
+        """'queued', 'analyzing', or None for a page row in this state."""
+        running = bool(getattr(self, "_manual_running", False))
+        if state == "queued" or (state == "first_pass" and running):
+            return "queued"
+        if state in _ACTIVE_STATES and running:
+            return "analyzing"
+        return None
 
     def _refresh_page_status(self):
         self._throttled("status", self._refresh_page_status_now)

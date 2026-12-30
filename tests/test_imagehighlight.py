@@ -127,6 +127,7 @@ def test_selecting_image_row_highlights_every_placement(window, tmp_path, qapp):
     qapp.processEvents()
     w.openFile(src, False)
     w.actionAnalysis.setChecked(True)
+    w.analysisPanel.analyzeAllButton.click()
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()

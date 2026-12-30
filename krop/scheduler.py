@@ -96,6 +96,26 @@ class Scheduler(object):
                 self.urgent = (int(xref), str(target))
             self.idle_at = _now()
 
+    def drop_queued_pages(self):
+        """Forget page scans that are queued but not started. Started ones finish."""
+        with self._lock:
+            for key in [k for k, job in self.jobs.items() if job.get("kind") == "page"]:
+                job = self.jobs.pop(key)
+                self.queued_pages.discard(job.get("page"))
+
+    def drop_queued_measures(self):
+        """Forget queued ladder measurements that have not started.
+
+        Measurements the user asked for (a chosen target, or one target for
+        every image) and started ones are kept. The dropped ones stay
+        pending on their candidates, so they can be queued again later.
+        """
+        with self._lock:
+            for key in [k for k, job in self.jobs.items()
+                        if job.get("kind") == "measure" and not job.get("bulk")
+                        and job.get("lane") != "choice"]:
+                self.jobs.pop(key)
+
     def set_analyze_all(self, enabled):
         with self._lock:
             self.analyze_all = bool(enabled)

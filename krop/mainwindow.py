@@ -669,10 +669,9 @@ class MainWindow(QMainWindow):
             # the full-page copy, not the smaller CropBox of the original file.
             shown = recovered[0] if recovered else fileName
             # A newly loaded file always starts with the Analysis dock closed
-            # and no page analysis; opening the dock starts it.
+            # and no page analysis; only the Analyze all button starts it.
             self.closeAnalysisForNewFile()
             self._analysis_source = shown
-            self.startAnalysis(shown)
             self.viewer.load(shown)
             if not self.viewer.isEmpty():
                 # crop from the full-page copy, but name output after the original
@@ -2494,15 +2493,14 @@ class MainWindow(QMainWindow):
         self.cancelAnalysis()
         self._analysis_source = None
         self._analysis_started_for = None
+        self.analysisPanel.reset_manual()
         if self.analysisPanel.isVisible():
             self.analysisPanel.hide()
 
     def startAnalysis(self, path):
+        """Start (or resume) analysis of path. Only explicit actions call this."""
         self.cancelAnalysis()
         if not path or not getattr(self, "analyzeOnOpen", True):
-            return
-        if not self.analysisPanel.isVisible():
-            # Wait until the user opens the Analysis dock.
             return
         self._analysis_started_for = path
         from krop.analyzepanel import AnalyzeJob
@@ -2621,11 +2619,11 @@ class MainWindow(QMainWindow):
             self.viewer.clearImageHighlight()
             self.viewer.clearPreviews()
         else:
-            source = getattr(self, "_analysis_source", None)
-            if (source and getattr(self, "_analysis_job", None) is None
-                    and getattr(self, "_analysis_started_for", None) != source
-                    and not self.viewer.isEmpty()):
-                self.startAnalysis(source)
+            # Opening the dock never starts analysis; it shows what is there.
+            try:
+                self.analysisPanel.show_manual_state()
+            except Exception:
+                pass
             self._updatePreview()
             self.analysisPanel._widen_dock_to_columns()
 
@@ -2720,9 +2718,8 @@ class MainWindow(QMainWindow):
                 pass
 
     def _reanalyze(self, _value):
-        path = getattr(self, "_analysis_source", None) or getattr(self, "fileName", None)
-        if path and not self.viewer.isEmpty():
-            self.startAnalysis(path)
+        # A threshold change does not start or restart analysis by itself.
+        return
 
     def _onAnalysis(self, data):
         self.analysisPanel.set_result(data)

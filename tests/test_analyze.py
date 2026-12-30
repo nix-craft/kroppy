@@ -325,6 +325,7 @@ def test_dock_names_missing_package(window, tmp_path, qapp, monkeypatch):
     qapp.processEvents()
     w.openFile(src, False)
     w.actionAnalysis.setChecked(True)
+    w.analysisPanel.analyzeAllButton.click()
     deadline = time.time() + 10
     while time.time() < deadline:
         qapp.processEvents()
@@ -448,6 +449,7 @@ def test_panel_fills_and_jumps(window, tmp_path, qapp):
     qapp.processEvents()
     w.openFile(src, False)
     w.actionAnalysis.setChecked(True)
+    w.analysisPanel.analyzeAllButton.click()
     qapp.processEvents()
     assert w.analysisPanel.isVisible()
     deadline = time.time() + 10
@@ -999,6 +1001,7 @@ def test_dock_follows_page_and_click_navigates(window, tmp_path, qapp, monkeypat
 
     w.openFile(src, False)
     w.actionAnalysis.setChecked(True)
+    w.analysisPanel.analyzeAllButton.click()
     deadline = time.time() + 5
     while time.time() < deadline and not started.is_set():
         qapp.processEvents()
@@ -1797,6 +1800,7 @@ def test_maybe_final_waits_until_pages_are_complete(window, qapp):
 def test_stale_generation_releases_queued_page(window, qapp):
     panel = window.analysisPanel
     panel.stop_workers(2000)
+    panel._manual_running = True  # page scans run only while Analyze all is running
     panel.begin(1)
     panel._path = "/tmp/doc.pdf"
     key = panel._scheduler.claim_next_page(panel._path, 4.0, panel._ladder_gen)
