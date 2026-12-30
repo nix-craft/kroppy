@@ -7,3 +7,5 @@ krop.egg-info/
 __pycache__/
 *.pyc
 .pytest_cache/
+CHANGELOG.generated.md
+CHANGELOG.local.md

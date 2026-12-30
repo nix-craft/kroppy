@@ -2,6 +2,26 @@
 
 This list covers kroppy's additions since the fork of krop 0.7. Entries are in reverse chronological order, newest first, each tagged Feature or Fix.
 
+## 2026-12-30
+
+- **Feature:** The changelog in Help → View Changelog stays current on every build. It shows the entries written here, then any commits made after the last update of this file, grouped by date. When kroppy runs from a source checkout and there are uncommitted changes, an **Uncommitted changes** section at the top lists the changed files with their added and removed line counts, plus a description if one is given in the `KROPPY_CHANGELOG_NOTES` environment variable or a `CHANGELOG.local.md` file. Packaged builds include the combined changelog as it was when they were built.
+
+- **Feature:** The color scan for Flatten to black now runs only when you ask for it. Opening a file no longer scans it. Opening the Advanced tab checks only the page on screen. A **Scan colors** button in the Vector colors group scans the whole file; while it runs, the button shows progress and turns into Stop, and clicking it stops the scan but keeps what it found. The next click continues from there. Flatten all pages turns on once the scan finds a page with color.
+
+- **Fix:** Analysis uses much less memory. Cached images are kept compressed, the caches are limited to a fixed size (about 900 MB in total), and they are cleared when another file is opened. On four pages of a large color score, peak memory dropped from about 3.9 GB to about 1.6 GB.
+
+- **Feature:** Analysis no longer starts on its own. Opening the Analysis window only shows results from earlier runs. **Analyze all** starts it; while it runs, the button fills up, shows "Stop N/M", and stops the analysis when clicked, keeping finished results. Clicking again continues where it stopped. In the page list, queued pages are tinted light violet and pages being analyzed are light teal.
+
+- **Feature:** The Analysis window starts closed every time kroppy launches and whenever a new file is loaded. Loading another file stops any analysis in progress. Open it from View → Analysis.
+
+## 2026-12-10
+
+- **Fix:** Opening a large file no longer stalls. Saved crops are restored without rendering every page, and the crop check is skipped when no page is cropped.
+
+- **Fix:** The Analysis panel stays responsive on large files. Whole-tree refreshes are throttled, and rows are added in batches.
+
+- **Feature:** Pages were checked for colored vector text, lines, and shapes in the background after a file opened, with progress and a cancel button in the status bar, so Flatten to black could tell which pages had color. (Later changed to run only on request.)
+
 ## 2026-12-03
 
 - **Fix:** The Log panel now scrolls to the newest line and follows new entries whenever it is shown, including View → Log, the shortcut, and a dock restored at startup. The earlier pass often ran while the scrollbar still had no range, then a later range update left the view at the top and turned follow off. It now also scrolls when the scrollbar range is set, and after the dock is laid out.

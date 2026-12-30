@@ -18,6 +18,8 @@ jobs:
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history so the bundled changelog can list every commit
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -48,6 +50,8 @@ jobs:
       KROP_LOG: "off"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history so the bundled changelog can list every commit
 
       - uses: actions/setup-python@v5
         with:
@@ -131,6 +135,9 @@ jobs:
         id: ver
         run: echo "v=$(python -c 'import krop.version as v; print(v.__version__)')" >> "$GITHUB_OUTPUT"
 
+      - name: Build combined changelog
+        run: python packaging/build_changelog.py
+
       - name: PyInstaller
         run: |
           SEP=":"
@@ -141,6 +148,8 @@ jobs:
                 --hidden-import PIL --hidden-import PIL.Image
                 --collect-submodules krop --collect-all pikepdf --collect-all PIL
                 --add-data "krop/mainwindow.ui${SEP}krop"
+                --add-data "krop/CHANGELOG.generated.md${SEP}krop"
+                --add-data "CHANGELOG.md${SEP}."
                 --exclude-module PyQt5 --exclude-module popplerqt5 --exclude-module tkinter)
           for f in packaging/codecs/bin/*; do ARGS+=(--add-binary "${f}${SEP}codecs"); done
           for f in packaging/codecs/licenses/*; do ARGS+=(--add-data "${f}${SEP}codecs/licenses"); done

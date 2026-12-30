@@ -13,9 +13,25 @@ the Free Software Foundation; either version 3 of the License, or
 """
 
 from setuptools import setup
+from setuptools.command.build_py import build_py
+
+
+class build_py_with_changelog(build_py):
+    """Bundle the combined changelog (CHANGELOG.md plus newer commits)."""
+
+    def run(self):
+        build_py.run(self)
+        try:
+            import sys
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            from packaging.build_changelog import main as build_changelog
+            build_changelog(["-o", os.path.join(self.build_lib, "krop", "CHANGELOG.generated.md")])
+        except Exception as err:  # the plain CHANGELOG.md is still shipped
+            print("changelog: could not build the combined changelog: %s" % err)
 
 
 # Automatically determine version from first line of ChangeLog file
+import os
 import re
 with open('ChangeLog') as f:
     s = f.readline()
@@ -38,6 +54,7 @@ setup(
         license = 'GPL-3.0-or-later',
         keywords = 'pdf crop ereader',
         packages = ['krop'],
+        cmdclass = {'build_py': build_py_with_changelog},
         # PyQt6 is the GUI. pymupdf crops, renders, and analyzes.
         # pikepdf and numpy are required by analysis and by hard-crop.
         # Pillow is required by hard-crop (CCITT and JPEG pixels).
