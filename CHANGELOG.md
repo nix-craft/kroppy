@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-30
 
+- **Feature:** The control socket has read-only memory commands. `memory` reports the process RSS, peak RSS and swap, the memory of worker child processes, and the entry count, bytes held and budget of each image cache. `inspect [path] [limit]` browses the object tree from the main window and the module-level caches, listing children with their type, length and estimated deep size, largest first; paths step by attribute name or [key]. It never evaluates code or properties, handles cycles, counts shared numpy buffers once, and stops after a time limit so the window cannot hang. `help` lists the available commands.
+
 - **Fix:** Packaged builds made from a shallow clone (as in CI, which checks out only the latest commit) now fetch the full history first, so the bundled changelog can list every commit made after CHANGELOG.md was last updated. If the fetch fails or takes too long, the build continues as before.
 
 - **Feature:** The changelog in Help → View Changelog stays current on every build. It shows the entries written here, then any commits made after the last update of this file, grouped by date. When kroppy runs from a source checkout and there are uncommitted changes, an **Uncommitted changes** section at the top lists the changed files with their added and removed line counts, plus a description if one is given in the `KROPPY_CHANGELOG_NOTES` environment variable or a `CHANGELOG.local.md` file. Packaged builds include the combined changelog as it was when they were built, including any later commits that did not update this file.

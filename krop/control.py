@@ -159,6 +159,37 @@ except Exception:
     pass
 
 
+COMMAND_HELP = {
+    "ping": {"cmd": "ping", "args": [], "help": "check the socket answers"},
+    "state": {"cmd": "state", "args": [], "help": "document, page, options and scheduler state"},
+    "layout": {"cmd": "layout", "args": [], "help": "left panel layout report"},
+    "open": {"cmd": "open", "args": ["path"], "help": "open a PDF"},
+    "goto": {"cmd": "goto", "args": ["page"], "help": "go to a page (1-based)"},
+    "zoom": {"cmd": "zoom", "args": ["factor"], "help": "set the zoom factor"},
+    "scroll_to_image": {"cmd": "scroll_to_image", "args": ["xref"], "help": "scroll to an image"},
+    "select_image": {"cmd": "select_image", "args": ["page", "xref"], "help": "select an image in Analysis"},
+    "set_target": {"cmd": "set_target", "args": ["xref", "target"], "help": "set an image's encoding target"},
+    "set_document_target": {"cmd": "set_document_target", "args": ["target"], "help": "set the document encoding target"},
+    "set_option": {"cmd": "set_option", "args": ["name", "value"], "help": "change an option"},
+    "set_padding": {"cmd": "set_padding", "args": ["value"], "help": "set padding"},
+    "set_maintain_orientation": {"cmd": "set_maintain_orientation", "args": ["value"], "help": "set maintain orientation"},
+    "trim": {"cmd": "trim", "args": ["scope", "fresh"], "help": "trim"},
+    "trim_copier": {"cmd": "trim_copier", "args": ["scope", "fresh"], "help": "copier-aware trim"},
+    "recrop": {"cmd": "recrop", "args": ["scope"], "help": "recrop"},
+    "wait_idle": {"cmd": "wait_idle", "args": ["timeout"], "help": "wait until background work is idle"},
+    "grab_view": {"cmd": "grab_view", "args": ["path"], "help": "save a screenshot of the view"},
+    "grab_window": {"cmd": "grab_window", "args": ["path"], "help": "save a screenshot of the window"},
+    "export_image": {"cmd": "export_image", "args": ["xref", "which", "path"], "help": "export an image"},
+    "analysis": {"cmd": "analysis", "args": ["page"], "help": "Analysis panel state"},
+    "log_tail": {"cmd": "log_tail", "args": ["n"], "help": "last activity log lines"},
+    "color_scan": {"cmd": "color_scan", "args": [], "help": "color scan state"},
+    "memory": {"cmd": "memory", "args": [], "help": "read-only: RSS, peak RSS, swap, child processes and cache sizes/budgets"},
+    "inspect": {"cmd": "inspect", "args": ["path", "limit"], "help": "read-only: list children of an object path (window..., caches...), largest first"},
+    "help": {"cmd": "help", "args": [], "help": "list commands"},
+    "quit": {"cmd": "quit", "args": [], "help": "close kroppy"},
+}
+
+
 class ControlError(Exception):
     pass
 
@@ -560,6 +591,25 @@ class ControlServer(object):
             "page": int(getattr(win.viewer, "currentPageIndex", 0) or 0) + 1,
             "page1_rendered": bool(win.viewer._images and win.viewer._images[0] is not None),
         }
+
+    def _cmd_memory(self, args, sock, req_id):
+        from krop import meminspect
+        return meminspect.memory_report(self.window)
+
+    def _cmd_inspect(self, args, sock, req_id):
+        from krop import meminspect
+        try:
+            return meminspect.inspect(
+                self.window, args.get("path", ""),
+                limit=args.get("limit", 30), time_limit=args.get("time_limit", 1.5))
+        except (KeyError, ValueError, IndexError, TypeError) as exc:
+            raise ControlError(str(exc.args[0] if exc.args else exc))
+
+    def _cmd_help(self, args, sock, req_id):
+        names = sorted(
+            name[5:] for name in dir(self)
+            if name.startswith("_cmd_") and callable(getattr(self, name)))
+        return {"commands": [COMMAND_HELP.get(n, {"cmd": n, "args": [], "help": ""}) for n in names]}
 
     def _cmd_quit(self, args, sock, req_id):
         from krop.qt import QTimer

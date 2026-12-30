@@ -4,6 +4,16 @@
     python -m krop.ctl --sock PATH state
     python -m krop.ctl set_target 59 indexed16
     python -m krop.ctl export_image 59 preview_display /tmp/p.png
+    python -m krop.ctl help
+    python -m krop.ctl memory
+    python -m krop.ctl inspect caches.pdfimage._CACHE
+    python -m krop.ctl inspect 'caches["pdfimage._CACHE"][("/x.pdf", 12, "jbig2")]' 50
+
+memory reports process RSS, peak RSS and swap, child (worker) processes,
+and the entry count, bytes and budget of each known cache.
+inspect browses the object tree read-only from window or caches: children
+are listed with type, length and estimated deep size, largest first.
+Steps are attribute names or [key] / [index]; limit defaults to 30.
 """
 import json
 import socket
@@ -37,8 +47,11 @@ _USAGE = {
     "wait_idle": ["timeout"],
     "log_tail": ["n"],
     "color_scan": [],
+    "memory": [],
+    "inspect": ["path", "limit"],
+    "help": [],
 }
-_OPTIONAL = {"analysis": 1, "wait_idle": 1, "log_tail": 1, "trim": 1, "trim_copier": 1}
+_OPTIONAL = {"analysis": 1, "wait_idle": 1, "log_tail": 1, "trim": 1, "trim_copier": 1, "inspect": 2}
 
 
 def build_args(cmd, rest):
@@ -58,6 +71,11 @@ def build_args(cmd, rest):
                 value = int(value)
             except ValueError:
                 raise SystemExit("%s must be an integer" % name)
+        elif name == "limit":
+            try:
+                value = int(value)
+            except ValueError:
+                raise SystemExit("limit must be an integer")
         elif name == "timeout":
             try:
                 value = float(value)
