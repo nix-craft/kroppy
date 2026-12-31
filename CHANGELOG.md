@@ -4,6 +4,8 @@ This list covers kroppy's additions since the fork of krop 0.7. Entries are in r
 
 ## 2026-12-31
 
+- **Fix:** Saving no longer turns some black-and-white pages into negatives. When a 1-bit image had to be saved as plain Flate (the jbig2 tool failed or was missing, and the CCITT encoder could not write a single strip, as happens on some systems), the fallback wrote black pixels as 1, which PDF shows as white. Those pages are now saved with the correct black and white. Also, when Save replaced an image whose source had a /Decode [1 0] entry, that entry stayed on the new image and inverted it; it is now removed, as it already was for other save paths.
+
 - **Fix:** Hard Crop on Save uses less memory on 1200 dpi black-and-white scans. When cropping a CCITT image, kroppy now keeps the decoded pixels in their packed 1-bit form instead of expanding them to one byte per pixel. On a 22-page score whose pages are 9689x13786 pixels (134 megapixels each), peak memory for the hard-crop step fell from about 600 MB to about 260 MB, and the cropped images are byte-for-byte the same as before.
 
 - **Feature:** The run log now records memory while kroppy is busy. During Save, Analyze all, color scan and Trim margins on all pages, a MEM line is written about every 5 seconds and at each save step. It shows the current activity, the main process memory, the worker processes' memory and their combined total, available system memory and swap used, plus the largest image decoded in that step. Nothing is written while kroppy is idle. If kroppy and its workers use more than about 40% of RAM, or available memory falls below 15%, a MEM WARN line is written and new parallel work runs one job at a time until memory recovers.

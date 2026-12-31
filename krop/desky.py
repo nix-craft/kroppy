@@ -663,7 +663,13 @@ def encode_bilevel_plane(white, prefer_jbig2=False, thresh=None, max_err=0, mean
         except OSError:
             pass
     if not data:
-        raw = np.packbits(np.array(bw) == 0, axis=1).tobytes()
+        # PDF DeviceGray 1-bit: sample 1 is white, 0 is black (same as the
+        # packed rows PIL writes for mode "1"). Packing black as 1 inverted
+        # the page.
+        raw = bw.tobytes()
+        stride = (width + 7) // 8
+        if len(raw) != stride * height:
+            raw = np.packbits(np.array(bw.convert("L")) >= 128, axis=1).tobytes()
         data = zlib.compress(raw, 9)
         keys = _image_keys(width, height, 1, "/DeviceGray", "/FlateDecode")
         return _blob(data, keys, "Flate", recon, max_err, mean, over, thresh=thresh, p995=p995)

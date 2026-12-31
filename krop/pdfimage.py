@@ -982,6 +982,10 @@ def _install_pikepdf(obj, enc, name):
     filt = str(enc.get("keys", {}).get("Filter") or "/FlateDecode")
     if "/DecodeParms" in obj:
         del obj["/DecodeParms"]
+    # The new stream holds the decoded appearance, so a /Decode array of the
+    # source (for example [1 0]) must not be applied to it again.
+    if "/Decode" in obj:
+        del obj["/Decode"]
     parms = enc.get("decode_parms")
     obj.write(bytes(enc["data"]), filter=name(filt), decode_parms=pikepdf.Dictionary(parms) if parms else None)
     obj.Width = int(enc["keys"]["Width"])
