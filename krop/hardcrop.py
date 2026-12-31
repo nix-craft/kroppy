@@ -331,16 +331,24 @@ def ccitt_decode(pdf, data, parms, w, h):
     if parms is not None: t.DecodeParms = parms
     im = pikepdf.PdfImage(t).as_pil_image()
     if im.size != (w, h): raise Unsupported("CCITT decode gave %s" % (im.size,))
-    return np.array(im.convert("1"), dtype=bool)
+    if im.mode != "1": im = im.convert("1")
+    # Packed 1-bit rows (bit 1 = white), each padded to a byte.  Keeping the
+    # packed form avoids a one-byte-per-pixel bool array (8x larger), which
+    # matters for 1200 dpi pages (a 9689x13786 page is 134 megapixels).
+    stride = (w + 7) // 8
+    raw = im.tobytes()
+    if len(raw) < stride * h: raise Unsupported("CCITT decode gave short data")
+    _note_raster(w, h, len(raw), "CCITT decode")
+    return raw[:stride * h], stride
 
-def ccitt_encode(arr, K, align, tmp):
+def ccitt_encode(packed, w, h, K, align, tmp):
+    """Encode packed 1-bit rows (bit 1 = white, rows padded to a byte) as one strip."""
     from PIL import Image
-    h, w = arr.shape
     path = os.path.join(tmp, "c.tif")
     info = {278: h}
     opt = (1 if K > 0 else 0) | (4 if align else 0)
     if K >= 0 and opt: info[292] = opt
-    Image.fromarray(arr).save(path, "TIFF", compression="group4" if K < 0 else "group3", tiffinfo=info)
+    Image.frombytes("1", (w, h), packed).save(path, "TIFF", compression="group4" if K < 0 else "group3", tiffinfo=info)
     with Image.open(path) as t:
         offs, cnts = t.tag_v2[273], t.tag_v2[279]
         offs = offs if isinstance(offs, tuple) else (offs,)
@@ -353,20 +361,46 @@ def ccitt_encode(arr, K, align, tmp):
 def ccitt_crop(pdf, payload, cp, W, H, L, T, R, B, tmp):
     K = int(pget(cp, "/K", 0)); align = bool(pget(cp, "/EncodedByteAlign", False))
     if K < 0 and align: raise Unsupported("CCITT G4 with EncodedByteAlign (no lossless G4 encoder for it)")
-    a = ccitt_decode(pdf, payload, cp, W, H)[T:B, L:R]
-    h, w = a.shape
+    full, _stride = ccitt_decode(pdf, payload, cp, W, H)
+    a = crop_bits(full, W, H, 1, L, T, R, B)
+    del full
+    h, w = B - T, R - L
+    stride = (w + 7) // 8
+    inv_a = bytes(b ^ 0xFF for b in a)
     for inv in (False, True):
-        try: data = ccitt_encode(~a if inv else a, K, align, tmp)
+        try: data = ccitt_encode(inv_a if inv else a, w, h, K, align, tmp)
         except (OSError, ValueError, KeyError) as e: raise Unsupported("CCITT encode: %s" % e)
         for eol in ([None] if K < 0 else [None, True]):
             q = Dictionary(dict(cp.items())) if cp is not None else Dictionary()
             q.Columns, q.Rows = w, h
             if eol is not None: q.EndOfLine = True
             try:
-                if np.array_equal(ccitt_decode(pdf, data, q, w, h), a): return data, q
+                back, bstride = ccitt_decode(pdf, data, q, w, h)
+                if _packed_equal(back, bstride, a, stride, w, h): return data, q
             except Exception:
                 pass
     raise Unsupported("CCITT re-encode did not round-trip")
+
+def _packed_equal(x, sx, y, sy, w, h):
+    """Compare two packed 1-bit images, ignoring the row padding bits."""
+    if len(x) < sx * h or len(y) < sy * h: return False
+    if sx == sy and (w % 8) == 0: return x[:sx * h] == y[:sy * h]
+    ax = np.frombuffer(x[:sx * h], np.uint8).reshape(h, sx)
+    ay = np.frombuffer(y[:sy * h], np.uint8).reshape(h, sy)
+    full = w // 8
+    if not np.array_equal(ax[:, :full], ay[:, :full]): return False
+    rest = w % 8
+    if rest:
+        mask = (0xFF << (8 - rest)) & 0xFF
+        if not np.array_equal(ax[:, full] & mask, ay[:, full] & mask): return False
+    return True
+
+def _note_raster(w, h, nbytes, what):
+    try:
+        from krop.memlog import note_raster
+        note_raster(int(w), int(h), int(nbytes), what)
+    except Exception:
+        pass
 
 # ---------------------------------------------------------------- JPEG 2000
 def _u(b, i, n): return int.from_bytes(b[i:i+n], "big")
@@ -735,6 +769,11 @@ class HardCropper:
             except Exception:
                 cb = mb
             vis = isect(cb, mb)
+            try:
+                from krop import memlog
+                memlog.set_detail("hard crop page %d/%d" % (i + 1, len(self.pdf.pages)))
+            except Exception:
+                pass
             self.log("page %d: MediaBox %s CropBox %s" % (
                 i + 1, tuple(round(v, 2) for v in mb), tuple(round(v, 2) for v in cb)))
             if vis[2] - vis[0] <= 1e-6 or vis[3] - vis[1] <= 1e-6:

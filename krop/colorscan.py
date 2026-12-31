@@ -103,6 +103,13 @@ class ColorScan(QObject):
         self._thread = threading.Thread(target=self._run, name="kroppy-color-scan",
                                         daemon=True)
         self._thread.start()
+        try:
+            from krop import memlog
+            if not memlog.is_active("color scan"):
+                memlog.begin("color scan")
+                memlog.watch("color scan", lambda: any(s.is_running() for s in list(_LIVE)))
+        except Exception:
+            pass
 
     def cancel(self):
         self.cancel_event.set()

@@ -16,7 +16,20 @@ _broken = False
 
 
 def default_worker_count():
-    """How many analysis workers to start. Env, then the saved setting, then CPU count."""
+    """How many analysis workers to start. Env, then the saved setting, then CPU count.
+
+    While the memory guard is active (krop.memlog) the count is limited to 1.
+    """
+    return _guard_workers(_configured_worker_count())
+
+def _guard_workers(n):
+    try:
+        from krop import memlog
+        return memlog.limit_workers(n)
+    except Exception:
+        return n
+
+def _configured_worker_count():
     raw = os.environ.get("KROPPY_WORKERS")
     if raw not in (None, ""):
         try:

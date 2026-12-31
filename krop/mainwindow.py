@@ -821,6 +821,21 @@ class MainWindow(QMainWindow):
         return pages
 
     def slotKrop(self):
+        try:
+            from krop import memlog
+            memlog.begin("save", "cropping pages")
+        except Exception:
+            memlog = None
+        try:
+            return self._slotKropBody()
+        finally:
+            try:
+                if memlog is not None:
+                    memlog.end("save")
+            except Exception:
+                pass
+
+    def _slotKropBody(self):
         # file names
         inputFileName = self.fileName
         outputFileName = self.ui.editFile.text()
@@ -955,6 +970,13 @@ class MainWindow(QMainWindow):
             if label:
                 dlg.setLabelText(label)
                 log("SAVE", "progress %d%% %s" % (int(value), label))
+                try:
+                    from krop import memlog
+                    if memlog.busy():
+                        memlog.set_detail(str(label))
+                        memlog.log_now("step")
+                except Exception:
+                    pass
             dlg.setValue(int(value))
             QApplication.processEvents()
         except Exception:
@@ -2018,6 +2040,21 @@ class MainWindow(QMainWindow):
                 "(Basic tab: 'Individual pages')"))
 
     def slotTrimMarginsEveryPage(self):
+        try:
+            from krop import memlog
+            memlog.begin("trim-all", "trim margins on all pages")
+        except Exception:
+            memlog = None
+        try:
+            return self._slotTrimMarginsEveryPageBody()
+        finally:
+            try:
+                if memlog is not None:
+                    memlog.end("trim-all")
+            except Exception:
+                pass
+
+    def _slotTrimMarginsEveryPageBody(self):
         # [trim-all-pages patch] for every page, trim its own selections (or
         # create one) using only that page's image
         if self.viewer.isEmpty() or not self.ui.radioSelIndividual.isChecked():

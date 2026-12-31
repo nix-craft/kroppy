@@ -2,6 +2,12 @@
 
 This list covers kroppy's additions since the fork of krop 0.7. Entries are in reverse chronological order, newest first, each tagged Feature or Fix.
 
+## 2026-12-31
+
+- **Fix:** Hard Crop on Save uses less memory on 1200 dpi black-and-white scans. When cropping a CCITT image, kroppy now keeps the decoded pixels in their packed 1-bit form instead of expanding them to one byte per pixel. On a 22-page score whose pages are 9689x13786 pixels (134 megapixels each), peak memory for the hard-crop step fell from about 600 MB to about 260 MB, and the cropped images are byte-for-byte the same as before.
+
+- **Feature:** The run log now records memory while kroppy is busy. During Save, Analyze all, color scan and Trim margins on all pages, a MEM line is written about every 5 seconds and at each save step. It shows the current activity, the main process memory, the worker processes' memory and their combined total, available system memory and swap used, plus the largest image decoded in that step. Nothing is written while kroppy is idle. If kroppy and its workers use more than about 40% of RAM, or available memory falls below 15%, a MEM WARN line is written and new parallel work runs one job at a time until memory recovers.
+
 ## 2026-12-30
 
 - **Fix:** Moving between pages on large scans is responsive again. Finding where an image sits on a page no longer decodes the image, which took about half a second per lookup on a 145 MB file and now takes about 10-20 ms; the rectangles are the same, including images placed more than once, images inside Form XObjects, and rotated or cropped pages. Drawing a preview no longer scans pages from the start the slow way: rendering the preview for page 32 of that file went from about 12 s to about 0.2 s. Previews are now made only for the page on screen: queued previews for pages you have left are dropped, and a preview starts only after the page has been shown for a fifth of a second, so flipping quickly through pages does not pile up work. Previews already built stay cached, and Save still encodes every page's chosen target, including pages that were never previewed.

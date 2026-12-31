@@ -812,6 +812,20 @@ class AnalysisPanel(QDockWidget):
             self.start_manual_analysis()
 
     def start_manual_analysis(self):
+        result = self._start_manual_analysis_body()
+        try:
+            from krop import memlog
+            if not memlog.is_active("analysis") and (getattr(self, "_manual_running", False)
+                                                     or getattr(self, "_color_wait", False)):
+                memlog.begin("analysis", "analyze all")
+                panel = self
+                memlog.watch("analysis", lambda: bool(getattr(panel, "_manual_running", False)
+                                                      or getattr(panel, "_color_wait", False)))
+        except Exception:
+            pass
+        return result
+
+    def _start_manual_analysis_body(self):
         """Start analysis of the current file, or resume it where it stopped."""
         win = self.parent()
         if getattr(self, "_manual_done", False):
